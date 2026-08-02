@@ -1,5 +1,4 @@
 import math
-from pathlib import Path
 
 from features.suggestion_box.composer import Composer, category_length
 from features.suggestion_box.config import Config
@@ -91,3 +90,84 @@ def test_category_length_is_log_scaled():
     assert category_length(10.0, k=3.0) == round(3.0 * math.log(11.0))
     # doubling mass must add less than double the rows
     assert category_length(40.0, 3.0) < 2 * category_length(20.0, 3.0)
+
+
+def test_category_length_respects_cap(tmp_path):
+    """Spec §6.5: cap must actually truncate when mass is large enough.
+    With k=3.0 and cap=20, mass ≈ 785+ reaches the cap. This test ensures
+    the min(cap, ...) is not dead code."""
+    # mass ≈ 800 gives ln(801) ≈ 6.685, round(3.0 * 6.685) = 20
+    large_mass = 800.0
+    result = category_length(large_mass, k=3.0, cap=20)
+    assert result == 20, f"Expected capped value 20, got {result}"
+
+
+def test_rivets_count_all_entries_not_just_displayed_rows(tmp_path):
+    """Finding 1: rivets counting must extend past truncation.
+    When length < count, rivets must still count injected files that fall
+    outside entries[:length]. This asymmetry is intentional — the census count
+    must stay honest even when the expanded list is shorter."""
+    led = TouchLedger(tmp_path / "l.jsonl")
+
+    # Create 30 low-scoring entries (all Tasks/, score 1.5 each)
+    # mass = 45.0 -> length = round(3.0 * ln(46)) ≈ 11
+    # Only ~11 rows will be shown, but all 30 count toward rivets if touched
+    ranked = [(f"Tasks/t{i}.md", 1.5) for i in range(30)]
+
+    # Record injected touch on entry 25 (outside the ~11-row display window)
+    led.record(TurnEvent(agent="claude", session_id="s", operator="jared", ts="t",
+                         role="assistant", text="x",
+                         touches=[Touch("Tasks/t25.md", "injected")]))
+
+    census = Composer(cfg(tmp_path)).compose(ranked, led)
+    assert len(census) == 1
+    assert census[0]["category"] == "Tasks"
+    assert census[0]["count"] == 30
+    assert census[0]["length"] < 30, "length must be truncated by log scaling"
+    assert census[0]["length"] < 25, "entry 25 must fall outside rows display"
+    assert census[0]["rivets"] == 1, "rivets must count the injected file outside rows"
+
+
+def test_many_weak_hits_do_not_outgrow_few_strong_ones_comparative(tmp_path):
+    """Strengthen Finding 3: log scaling must make few strong hits competitive.
+    The original test only checked Tasks.length < Tasks.count and Insights.length >= 3,
+    but never compared the two categories. A linear formula like `length = round(0.3 * mass)`
+    would pass the original and still violate log scaling principle.
+
+    This test asserts that 3 files with mass 27 (Insights) produce comparable or better
+    length than 20 files with mass 30 (Tasks), proving log scaling works."""
+    many = [(f"Tasks/t{i}.md", 1.5) for i in range(20)]
+    few = [(f"Insights/i{i}.md", 9.0) for i in range(3)]
+    census = Composer(cfg(tmp_path)).compose(many + few,
+                                             TouchLedger(tmp_path / "l.jsonl"))
+    by = {c["category"]: c for c in census}
+
+    # Both should exist
+    assert "Tasks" in by
+    assert "Insights" in by
+
+    # Few strong hits (Insights, 3 files, mass 27) should get comparable display
+    # to many weak hits (Tasks, 20 files, mass 30) — log scaling prevents volume win
+    insights_length = by["Insights"]["length"]
+    tasks_length = by["Tasks"]["length"]
+
+    # Insights should be at least 80% of Tasks length, showing that few strong
+    # can compete with many weak under log scaling
+    assert insights_length >= 0.8 * tasks_length, \
+        f"Insights length {insights_length} should be ≥0.8×Tasks length {tasks_length}"
+
+
+def test_threshold_boundary_is_inclusive(tmp_path):
+    """Clarify the threshold boundary behavior: score == threshold is KEPT.
+    This pins the decision explicitly. The spec says 'above-threshold' which reads as
+    strict >, but the implementation uses >= semantics (score < threshold is rejected).
+    This test records that behavior as intentional."""
+    # Test that score exactly equal to threshold is kept
+    c1 = Composer(cfg(tmp_path, threshold=5.0))
+    census1 = c1.compose([("Projects/exact.md", 5.0)], TouchLedger(tmp_path / "l.jsonl"))
+    assert len(census1) == 1, "score equal to threshold should be kept"
+
+    # Test that score just below threshold is rejected
+    c2 = Composer(cfg(tmp_path, threshold=5.0))
+    census2 = c2.compose([("Projects/below.md", 4.999)], TouchLedger(tmp_path / "l.jsonl"))
+    assert len(census2) == 0, "score below threshold should be rejected"

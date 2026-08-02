@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-from .categorize import categorize
+from features.suggestion_box.categorize import categorize
 
 
 def category_length(mass: float, k: float, cap: int = 20) -> int:
