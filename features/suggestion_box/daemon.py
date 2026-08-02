@@ -6,6 +6,7 @@ and to avoid introducing a web framework dependency.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,6 +32,12 @@ class Engine:
         self.composer = Composer(cfg)
         self._status = "ok"
         self._stale: set[str] = set()
+        # Guards self._status, self._stale, window, display: ThreadingHTTPServer
+        # gives each /events connection its own thread polling census() every
+        # 2s, and (from Task 11) POST /api/turn calls ingest() from a request
+        # thread too. Coarse-grained on purpose — contention is trivial at
+        # this scale (one turn every few seconds, one SSE poll every 2s).
+        self._lock = threading.Lock()
 
     def mark_adapter_stale(self, name: str) -> None:
         """Called by an adapter that failed to parse its source. Spec §8: a
@@ -38,26 +45,31 @@ class Engine:
         self._stale.add(name)
 
     def ingest(self, event) -> None:
-        # Ledger first and unconditionally: audit must not depend on retrieval.
-        self.ledger.record(event)
-        self._stale.discard(event.agent)  # a parsed event proves the adapter works
+        with self._lock:
+            # Ledger first and unconditionally: audit must not depend on retrieval.
+            self.ledger.record(event)
+            self._stale.discard(event.agent)  # a parsed event proves the adapter works
 
-        query = event.text if event.role == "user" else strip_paths(event.text)
-        try:
-            results = self.retriever.search(query, limit=20)
-            self._status = "ok" if results else "index_empty"
-        except LoomUnavailable:
-            self._status = "index_unavailable"
-            results = []
-        self.window.add(event, results)
-        self.display.update(self.window.fused())
+            query = event.text if event.role == "user" else strip_paths(event.text)
+            try:
+                # Retriever.search runs under the lock, so a slow/hung Loom
+                # briefly blocks census(). Acceptable at this scale — Retriever
+                # already bounds it with a 10s timeout.
+                results = self.retriever.search(query, limit=20)
+                self._status = "ok" if results else "index_empty"
+            except LoomUnavailable:
+                self._status = "index_unavailable"
+                results = []
+            self.window.add(event, results)
+            self.display.update(self.window.fused())
 
     def census(self) -> dict:
-        stale = sorted(self._stale)
-        if self._status != "ok":
-            return {"status": self._status, "stale_adapters": stale, "categories": []}
-        cats = self.composer.compose(self.display.ordered(), self.ledger)
-        return {"status": "ok", "stale_adapters": stale, "categories": cats}
+        with self._lock:
+            stale = sorted(self._stale)
+            if self._status != "ok":
+                return {"status": self._status, "stale_adapters": stale, "categories": []}
+            cats = self.composer.compose(self.display.ordered(), self.ledger)
+            return {"status": "ok", "stale_adapters": stale, "categories": cats}
 
 
 def serve(cfg: Config) -> None:

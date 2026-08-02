@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 
 import pytest
@@ -94,3 +95,40 @@ def test_stale_adapter_is_surfaced(tmp_path):
 def test_no_stale_adapters_by_default(tmp_path):
     eng = Engine(cfg(tmp_path), StubRetriever([]), TouchLedger(tmp_path / "l.jsonl"))
     assert eng.census()["stale_adapters"] == []
+
+
+def test_stale_adapter_clears_on_successful_parse(tmp_path):
+    """Regression guard: deleting the `discard` line in ingest() would go
+    undetected by test_stale_adapter_is_surfaced alone, since that test only
+    checks that marking surfaces the flag, never that it clears."""
+    r = StubRetriever([])
+    eng = Engine(cfg(tmp_path), r, TouchLedger(tmp_path / "l.jsonl"))
+    eng.mark_adapter_stale("claude")
+    eng.ingest(ev("user", "cockpit"))  # ev() always uses agent="claude"
+    assert eng.census()["stale_adapters"] == []
+
+
+def test_concurrent_ingest_and_census_do_not_raise(tmp_path):
+    """Spec: Engine is shared across SSE-poll threads (census() every 2s) and
+    (from Task 11) request threads calling ingest(). Without a lock, ingest()
+    mutating window/display/self._stale while census() iterates them can raise
+    RuntimeError: dictionary/set changed size during iteration. Bounded and
+    deterministic: fixed iteration counts, joined threads, no sleep-based timing."""
+    r = StubRetriever([{"path": "Projects/a.md", "score": 9.0, "heading": "", "snippet": ""}])
+    eng = Engine(cfg(tmp_path), r, TouchLedger(tmp_path / "l.jsonl"))
+    errors = []
+
+    def hammer_census():
+        for _ in range(500):
+            try:
+                eng.census()
+            except Exception as exc:  # noqa: BLE001 - we want to catch and report ANY escape
+                errors.append(exc)
+
+    reader = threading.Thread(target=hammer_census)
+    reader.start()
+    for i in range(200):
+        eng.ingest(ev("user", f"turn {i}", [Touch(f"Projects/f{i}.md", "cited")]))
+    reader.join()
+
+    assert errors == []
