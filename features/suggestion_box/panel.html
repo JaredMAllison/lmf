@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Suggestion Box</title>
+<style>
+  body { background:#12131a; color:#c9c9d4; font:13px/1.5 ui-monospace,monospace; margin:0; padding:12px; }
+  .warn { background:#4a1f1f; color:#ffd7d7; padding:8px; border-radius:4px; margin-bottom:10px; }
+  .cat { border:1px solid #2a2c3a; border-radius:4px; margin-bottom:6px; }
+  .hdr { display:flex; justify-content:space-between; padding:6px 10px; cursor:pointer; user-select:none; }
+  .cat.dim { opacity:.45; }
+  .cat.open .hdr { background:#1d1f2b; color:#fff; }
+  .rows { display:none; padding:2px 10px 8px; }
+  .cat.open .rows { display:block; }
+  .row { display:flex; justify-content:space-between; gap:10px; padding:2px 0; }
+  .path { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .icons { flex:none; letter-spacing:2px; }
+  .rivet { color:#e0a15e; }
+</style>
+<div id="app">connecting…</div>
+<script>
+let open = null;
+const ICON = { tool: "\u{1F527}", cited: "\u{270F}", injected: "\u{1F529}" };
+
+function render(state) {
+  const app = document.getElementById("app");
+  // Spec §8: every degraded state must be visible.
+  const stale = (state.stale_adapters || []).length
+    ? `<div class="warn">${state.stale_adapters.join(", ")} adapter stale — that agent's turns are not being seen</div>`
+    : "";
+  if (state.status !== "ok") {
+    // A broken index must never look like a calm empty panel.
+    app.innerHTML = stale + `<div class="warn">index ${state.status === "index_unavailable"
+      ? "unavailable — Loom unreachable" : "empty — search returned nothing"}</div>`;
+    return;
+  }
+  if (open === null && state.categories.length) open = state.categories[0].category;
+  app.innerHTML = stale + state.categories.map(c => {
+    const isOpen = c.category === open;
+    const rivets = c.rivets ? ` <span class="rivet">${c.rivets}${ICON.injected}</span>` : "";
+    const rows = c.rows.map(r => {
+      const icons = Object.entries(r.icons)
+        .map(([agent, kinds]) => `${agent[0].toUpperCase()}${kinds.map(k => ICON[k]).join("")}`)
+        .join(" ");
+      return `<div class="row"><span class="path">${r.path}</span><span class="icons">${icons}</span></div>`;
+    }).join("");
+    return `<div class="cat ${isOpen ? "open" : "dim"}" data-cat="${c.category}">
+      <div class="hdr"><span>${c.category}</span><span>${c.count}${rivets}</span></div>
+      <div class="rows">${rows}</div></div>`;
+  }).join("");
+  document.querySelectorAll(".cat .hdr").forEach(h => {
+    h.onclick = () => { open = h.parentElement.dataset.cat; };
+  });
+}
+
+const es = new EventSource("/events");
+es.onmessage = e => render(JSON.parse(e.data));
+es.onerror = () => {
+  document.getElementById("app").innerHTML =
+    '<div class="warn">feed disconnected</div>';
+};
+</script>
