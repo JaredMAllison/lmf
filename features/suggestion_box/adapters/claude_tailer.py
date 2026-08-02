@@ -30,8 +30,10 @@ _REMINDER_RE = re.compile(r"<system-reminder>(.*?)</system-reminder>", re.S)
 _PATH_KEYS = ("file_path", "path", "notebook_path", "filePath")
 
 
-def _norm(path: str) -> str:
-    """Strip absolute prefixes so ledger and ranking agree on one form."""
+def _norm(path: str, cwd: str = "") -> str:
+    """Normalize to a project-relative path so one file has one ledger key."""
+    if cwd and path.startswith(cwd.rstrip("/") + "/"):
+        return path[len(cwd.rstrip("/")) + 1:]
     for marker in ("/vault/", "/Marlin/"):
         if marker in path:
             return path.split(marker, 1)[1]
@@ -47,12 +49,15 @@ def parse_line(line: str) -> TurnEvent | None:
         d = json.loads(line)
     except (json.JSONDecodeError, TypeError):
         return None
+    if not isinstance(d, dict):
+        return None
     if d.get("type") not in ("user", "assistant"):
         return None
     msg = d.get("message")
     if not isinstance(msg, dict):
         return None
 
+    cwd = d.get("cwd") or ""
     content = msg.get("content")
     role = "user" if d.get("type") == "user" else "assistant"
     touches: list[Touch] = []
@@ -69,7 +74,7 @@ def parse_line(line: str) -> TurnEvent | None:
             for key in _PATH_KEYS:
                 val = inp.get(key)
                 if isinstance(val, str) and val.endswith(".md"):
-                    touches.append(Touch(_norm(val), "tool"))
+                    touches.append(Touch(_norm(val, cwd), "tool"))
         # 'thinking' blocks are deliberately excluded: not conversation.
 
     text = "\n".join(t for t in text_parts if t)
@@ -77,7 +82,7 @@ def parse_line(line: str) -> TurnEvent | None:
     # Injected context arrives inside system-reminder blocks.
     for reminder in _REMINDER_RE.findall(text):
         for m in _PATH_RE.findall(reminder):
-            touches.append(Touch(_norm(m), "injected"))
+            touches.append(Touch(_norm(m, cwd), "injected"))
 
     # Paths named in assistant prose are citations.
     if role == "assistant":
@@ -85,7 +90,7 @@ def parse_line(line: str) -> TurnEvent | None:
         injected = {t.path for t in touches if t.kind == "injected"}
         tooled = {t.path for t in touches if t.kind == "tool"}
         for m in _PATH_RE.findall(prose):
-            p = _norm(m)
+            p = _norm(m, cwd)
             if p not in injected and p not in tooled:
                 touches.append(Touch(p, "cited"))
 
