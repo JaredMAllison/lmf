@@ -27,6 +27,26 @@ def make_server(payload, status=200):
     return srv, f"http://127.0.0.1:{srv.server_address[1]}"
 
 
+def make_raw_server(body, status=200):
+    """Server that sends raw bytes instead of JSON-encoded payload."""
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):
+            n = int(self.headers.get("Content-Length", 0))
+            self.rfile.read(n)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_address[1]}"
+
+
 def test_search_parses_loom_results():
     srv, url = make_server({"results": [
         {"path": "Projects/x.md", "heading": "H", "line_start": 3,
@@ -37,6 +57,7 @@ def test_search_parses_loom_results():
         assert rows[0]["score"] == 10.36
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_empty_results_are_reported_as_unhealthy():
@@ -49,6 +70,7 @@ def test_empty_results_are_reported_as_unhealthy():
         assert Retriever(url).health() is False
     finally:
         srv.shutdown()
+        srv.server_close()
 
 
 def test_unreachable_loom_raises_loom_unavailable():
@@ -64,3 +86,26 @@ def test_health_uses_a_real_query_not_a_status_endpoint():
         assert Retriever(url).health() is True
     finally:
         srv.shutdown()
+        srv.server_close()
+
+
+def test_http_error_becomes_loom_unavailable():
+    """Non-200 status codes (e.g., 500, 503) must raise LoomUnavailable."""
+    srv, url = make_server({}, status=500)
+    try:
+        with pytest.raises(LoomUnavailable):
+            Retriever(url).search("anything")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_malformed_json_becomes_loom_unavailable():
+    """Server sends 200 but body is not valid JSON (e.g., HTML)."""
+    srv, url = make_raw_server(b"<html>not json</html>", status=200)
+    try:
+        with pytest.raises(LoomUnavailable):
+            Retriever(url).search("anything")
+    finally:
+        srv.shutdown()
+        srv.server_close()

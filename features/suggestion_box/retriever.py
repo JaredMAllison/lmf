@@ -6,6 +6,7 @@ side. All access is HTTP.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -37,7 +38,8 @@ class Retriever:
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 payload = json.loads(resp.read().decode("utf-8"))
-        except (urllib.error.URLError, OSError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, OSError, json.JSONDecodeError,
+                http.client.HTTPException, UnicodeDecodeError) as exc:
             raise LoomUnavailable(str(exc)) from exc
         return payload.get("results", [])
 
