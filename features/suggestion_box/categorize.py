@@ -26,7 +26,7 @@ def _lens_override(path: str, vault_path: Path) -> str | None:
     """Read only the frontmatter block; never load the whole file."""
     full = Path(vault_path) / path
     try:
-        with full.open("r", encoding="utf-8") as fh:
+        with full.open("r", encoding="utf-8", errors="replace") as fh:
             if fh.readline().strip() != "---":
                 return None
             for _ in range(40):
@@ -36,7 +36,7 @@ def _lens_override(path: str, vault_path: Path) -> str | None:
                 if line.startswith("lens:"):
                     value = line.split(":", 1)[1].strip().strip("\"'")
                     return value if value in VALID else None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
     return None
 

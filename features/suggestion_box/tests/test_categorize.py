@@ -37,3 +37,57 @@ def test_missing_file_falls_back_to_path_rule(tmp_path: Path):
 
 def test_unknown_path_is_other(tmp_path: Path):
     assert categorize("random/thing.md", tmp_path) == "Other"
+
+
+def test_non_utf8_file_falls_back_to_path_rule(tmp_path: Path):
+    """Non-UTF-8 bytes must not raise; panel keeps rendering."""
+    d = tmp_path / "Decisions"
+    d.mkdir()
+    # Write raw bytes that are invalid UTF-8 in the frontmatter
+    with open(d / "bad-encoding.md", "wb") as f:
+        f.write(b'---\ntitle: \xff\xfe invalid bytes\nlens: ADRs\n---\nbody\n')
+    # Should fall back to path rule (Decisions/ → ADRs), not raise
+    result = categorize("Decisions/bad-encoding.md", tmp_path)
+    assert result == "ADRs"
+    assert result in ("Projects", "Tasks", "Roadmaps", "ADRs", "Memories",
+                      "Operator Files", "Insights", "Daily", "Other")
+
+
+def test_unrecognized_lens_value_falls_back_to_path_rule(tmp_path: Path):
+    """An invalid lens: value must be ignored, not trusted."""
+    d = tmp_path / "Decisions"
+    d.mkdir()
+    (d / "bad-lens.md").write_text(
+        "---\ntitle: x\nlens: Nonsense\n---\nbody\n", encoding="utf-8")
+    # Should ignore the invalid lens: and use path rule
+    result = categorize("Decisions/bad-lens.md", tmp_path)
+    assert result == "ADRs"
+    assert result in ("Projects", "Tasks", "Roadmaps", "ADRs", "Memories",
+                      "Operator Files", "Insights", "Daily", "Other")
+
+
+def test_no_closing_frontmatter_delimiter_falls_back_to_path_rule(tmp_path: Path):
+    """A frontmatter block with no closing --- within 40 lines must fall back."""
+    d = tmp_path / "Decisions"
+    d.mkdir()
+    # Write frontmatter that never closes (more than 40 lines without ---)
+    (d / "no-close.md").write_text(
+        "---\ntitle: x\n" + "line: data\n" * 50, encoding="utf-8")
+    # Should fall back to path rule (Decisions/ → ADRs)
+    result = categorize("Decisions/no-close.md", tmp_path)
+    assert result == "ADRs"
+    assert result in ("Projects", "Tasks", "Roadmaps", "ADRs", "Memories",
+                      "Operator Files", "Insights", "Daily", "Other")
+
+
+def test_lens_in_body_after_frontmatter_close_is_ignored(tmp_path: Path):
+    """A lens: key in the body (after closing ---) must be ignored."""
+    d = tmp_path / "Decisions"
+    d.mkdir()
+    (d / "body-lens.md").write_text(
+        "---\ntitle: x\n---\nlens: Nonsense\nbody content\n", encoding="utf-8")
+    # Should ignore the lens: in the body and use path rule
+    result = categorize("Decisions/body-lens.md", tmp_path)
+    assert result == "ADRs"
+    assert result in ("Projects", "Tasks", "Roadmaps", "ADRs", "Memories",
+                      "Operator Files", "Insights", "Daily", "Other")
