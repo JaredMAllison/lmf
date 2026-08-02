@@ -129,14 +129,22 @@ def test_rivets_count_all_entries_not_just_displayed_rows(tmp_path):
 
 
 def test_many_weak_hits_do_not_outgrow_few_strong_ones_comparative(tmp_path):
-    """Strengthen Finding 3: log scaling must make few strong hits competitive.
+    """Strengthen Finding 3: log scaling must prevent many weak hits from dominating.
     The original test only checked Tasks.length < Tasks.count and Insights.length >= 3,
     but never compared the two categories. A linear formula like `length = round(0.3 * mass)`
-    would pass the original and still violate log scaling principle.
+    would pass the original and still violate the scaling property.
 
-    This test asserts that 3 files with mass 27 (Insights) produce comparable or better
-    length than 20 files with mass 30 (Tasks), proving log scaling works."""
-    many = [(f"Tasks/t{i}.md", 1.5) for i in range(20)]
+    This test compares two categories with significantly divergent masses:
+    - Tasks: 40 entries at score 1.5 → mass 60 (many weak)
+    - Insights: 3 entries at score 9.0 → mass 27 (few strong)
+
+    Masses must diverge substantially; if they're nearly equal (like 30 vs 27),
+    no monotonic function of mass alone can separate them, making the test vacuous.
+
+    Log scaling gives: Tasks≈12 rows, Insights≈10 rows (ratio 0.83).
+    Linear scaling would give: Tasks≈18 rows, Insights≈8 rows (ratio 0.44).
+    The assertion catches linear scaling while passing log scaling."""
+    many = [(f"Tasks/t{i}.md", 1.5) for i in range(40)]
     few = [(f"Insights/i{i}.md", 9.0) for i in range(3)]
     census = Composer(cfg(tmp_path)).compose(many + few,
                                              TouchLedger(tmp_path / "l.jsonl"))
@@ -146,8 +154,8 @@ def test_many_weak_hits_do_not_outgrow_few_strong_ones_comparative(tmp_path):
     assert "Tasks" in by
     assert "Insights" in by
 
-    # Few strong hits (Insights, 3 files, mass 27) should get comparable display
-    # to many weak hits (Tasks, 20 files, mass 30) — log scaling prevents volume win
+    # Few strong hits (Insights, mass 27) should remain competitive with many weak
+    # (Tasks, mass 60) under log scaling. This fails under linear scaling.
     insights_length = by["Insights"]["length"]
     tasks_length = by["Tasks"]["length"]
 
