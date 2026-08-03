@@ -18,6 +18,12 @@ class Config:
     k: float                 # mass -> length scale (spec §6.5)
     threshold: float         # display threshold (spec §6.5)
     port: int
+    # Loopback by default: the panel renders vault paths derived from live
+    # conversation (health logs, job-hunt notes, memory files) and the server
+    # has no authentication. Binding all interfaces exposes that to every LAN
+    # device and to anything reaching the LAN over WireGuard. LAN access is an
+    # explicit opt-in via SB_BIND, not the default.
+    bind: str = "127.0.0.1"
 
     @staticmethod
     def from_env() -> "Config":
@@ -33,4 +39,5 @@ class Config:
             k=float(os.environ.get("SB_K", "3.0")),
             threshold=float(os.environ.get("SB_THRESHOLD", "1.0")),
             port=int(os.environ.get("SB_PORT", "7834")),
+            bind=os.environ.get("SB_BIND", "127.0.0.1"),
         )

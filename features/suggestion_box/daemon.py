@@ -107,8 +107,9 @@ def serve(cfg: Config) -> None:
         def log_message(self, *a):
             pass
 
-    srv = ThreadingHTTPServer(("0.0.0.0", cfg.port), Handler)
-    print(f"suggestion-box on http://0.0.0.0:{cfg.port}")
+    # cfg.bind defaults to loopback; SB_BIND is the explicit opt-in for LAN.
+    srv = ThreadingHTTPServer((cfg.bind, cfg.port), Handler)
+    print(f"suggestion-box on http://{cfg.bind}:{cfg.port}")
     srv.serve_forever()
 
 

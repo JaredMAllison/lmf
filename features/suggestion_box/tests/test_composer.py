@@ -165,6 +165,46 @@ def test_many_weak_hits_do_not_outgrow_few_strong_ones_comparative(tmp_path):
         f"Insights length {insights_length} should be ≥0.8×Tasks length {tasks_length}"
 
 
+def test_growing_category_does_not_jump_ahead_of_an_earlier_one(tmp_path):
+    """I7 / spec §6.2: the category list gets the same drift discipline as the
+    rows. Sorting headers by count re-orders them on every 2s refresh as counts
+    shift, so a header moves under the eye mid-glance. A category holds the slot
+    it first appeared in, however large it later grows."""
+    led = TouchLedger(tmp_path / "l.jsonl")
+    c = Composer(cfg(tmp_path))
+
+    first = c.compose([("Projects/a.md", 9.0), ("Tasks/t0.md", 9.0)], led)
+    assert [x["category"] for x in first] == ["Projects", "Tasks"]
+
+    # Tasks now vastly outweighs Projects on count. It must not move up.
+    grown = [(f"Tasks/t{i}.md", 9.0) for i in range(10)] + [("Projects/a.md", 9.0)]
+    second = c.compose(grown, led)
+    assert [x["category"] for x in second] == ["Projects", "Tasks"]
+    assert second[1]["count"] > second[0]["count"]  # the sort is genuinely not by count
+
+
+def test_new_category_appends_and_a_returning_one_keeps_its_slot(tmp_path):
+    """Companion to the test above: 'new categories append' is the other half of
+    the drift rule, and a category that decays out and comes back must land where
+    it was rather than at the end (the panel is read by position)."""
+    led = TouchLedger(tmp_path / "l.jsonl")
+    c = Composer(cfg(tmp_path))
+
+    c.compose([("Projects/a.md", 9.0), ("Tasks/t.md", 9.0)], led)
+    third = c.compose([("Insights/i.md", 9.0), ("Projects/a.md", 9.0),
+                       ("Tasks/t.md", 9.0)], led)
+    assert [x["category"] for x in third] == ["Projects", "Tasks", "Insights"]
+
+    # Projects decays out entirely...
+    gone = c.compose([("Tasks/t.md", 9.0), ("Insights/i.md", 9.0)], led)
+    assert [x["category"] for x in gone] == ["Tasks", "Insights"]
+
+    # ...and returns to its original slot, not to the end.
+    back = c.compose([("Tasks/t.md", 9.0), ("Insights/i.md", 9.0),
+                      ("Projects/a.md", 9.0)], led)
+    assert [x["category"] for x in back] == ["Projects", "Tasks", "Insights"]
+
+
 def test_threshold_boundary_is_inclusive(tmp_path):
     """Clarify the threshold boundary behavior: score == threshold is KEPT.
     This pins the decision explicitly. The spec says 'above-threshold' which reads as

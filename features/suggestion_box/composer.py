@@ -1,8 +1,13 @@
-"""The join: ranking x ledger -> census. Pure.
+"""The join: ranking x ledger -> census.
 
 Spec §3.1: this is the ONLY place relevance and touch meet. Both inputs are
 computed independently, which is what makes 'ranked but never touched' a
 computable set difference.
+
+Not pure: a Composer remembers the order in which it first saw each category,
+because the category list needs the same drift discipline as the rows (spec
+§6.2). See compose() — this is the one piece of state here and it is only ever
+appended to.
 """
 from __future__ import annotations
 
@@ -25,6 +30,17 @@ def category_length(mass: float, k: float, cap: int = 20) -> int:
 class Composer:
     def __init__(self, cfg):
         self.cfg = cfg
+        # Category -> first-appearance sequence number. Never reassigned, so a
+        # category that decays out and later returns reclaims its old slot
+        # rather than jumping to the end. Bounded by the number of categories.
+        self._cat_seq: dict[str, int] = {}
+        self._next_cat_seq = 0
+
+    def _sequence(self, cat: str) -> int:
+        if cat not in self._cat_seq:
+            self._cat_seq[cat] = self._next_cat_seq
+            self._next_cat_seq += 1
+        return self._cat_seq[cat]
 
     def compose(self, ranked: list[tuple[str, float]], ledger) -> list[dict]:
         buckets: dict[str, list[tuple[str, float]]] = {}
@@ -32,6 +48,8 @@ class Composer:
             if score < self.cfg.threshold:
                 continue  # sub-threshold contributes ZERO (spec §6.5)
             cat = categorize(path, self.cfg.vault_path)
+            if cat not in buckets:
+                self._sequence(cat)  # first appearance fixes this category's slot
             buckets.setdefault(cat, []).append((path, score))
 
         census = []
@@ -56,5 +74,10 @@ class Composer:
                 "rows": rows,
                 "rivets": rivets,
             })
-        census.sort(key=lambda c: c["count"], reverse=True)
+        # Same discipline as the rows above, applied to the category list: order
+        # by first-appearance sequence, never by count. Sorting by count moves
+        # header positions under the eye on every 2s refresh as counts shift,
+        # which is precisely the instability §6.2 exists to prevent. A category
+        # holds its slot once it appears; new categories append.
+        census.sort(key=lambda c: self._cat_seq[c["category"]])
         return census

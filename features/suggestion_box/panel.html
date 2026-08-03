@@ -4,6 +4,11 @@
 <style>
   body { background:#12131a; color:#c9c9d4; font:13px/1.5 ui-monospace,monospace; margin:0; padding:12px; }
   .warn { background:#4a1f1f; color:#ffd7d7; padding:8px; border-radius:4px; margin-bottom:10px; }
+  /* Healthy-but-empty. Deliberately NOT .warn: this is a resting state, not a
+     failure. It must never render as blank space either — blank is exactly what
+     a broken index looks like (spec §8). */
+  .rest { border:1px dashed #37543f; background:#161d19; color:#93b9a1; padding:8px; border-radius:4px; }
+  .rest .dot { color:#5fbf7f; }
   .cat { border:1px solid #2a2c3a; border-radius:4px; margin-bottom:6px; }
   .hdr { display:flex; justify-content:space-between; padding:6px 10px; cursor:pointer; user-select:none; }
   .cat.dim { opacity:.45; }
@@ -18,43 +23,107 @@
 <div id="app">connecting…</div>
 <script>
 let open = null;
+let lastState = null;   // I4: the click handler needs a state to re-render from.
+let lastPayload = null; // I5: skip the DOM write when nothing changed.
 const ICON = { tool: "\u{1F527}", cited: "\u{270F}", injected: "\u{1F529}" };
 
-function render(state) {
-  const app = document.getElementById("app");
+// C2: r.path comes from Loom's raw JSON and a POSIX filename may contain any
+// byte but "/" and NUL, so a vault file named `<img src=x onerror=...>` would
+// otherwise become live markup here. Escape every interpolated value that is
+// not provably code-controlled; escaping the ones that are costs nothing.
+function esc(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+// I6: `open` must be re-seated when the category it names decays out of the
+// census, or every category renders dim with nothing expanded.
+function ensureOpen(state) {
+  const cats = state.categories || [];
+  if (!cats.length) return;
+  if (!cats.some(c => c.category === open)) open = cats[0].category;
+}
+
+// Pure: state -> markup string. Kept separate from the DOM write so the payload
+// can be compared for identity (I5) and so it is testable outside a browser.
+function buildHTML(state) {
   // Spec §8: every degraded state must be visible.
   const stale = (state.stale_adapters || []).length
-    ? `<div class="warn">${state.stale_adapters.join(", ")} adapter stale — that agent's turns are not being seen</div>`
+    ? `<div class="warn">${(state.stale_adapters || []).map(esc).join(", ")} adapter stale — that agent's turns are not being seen</div>`
     : "";
   if (state.status !== "ok") {
     // A broken index must never look like a calm empty panel.
-    app.innerHTML = stale + `<div class="warn">index ${state.status === "index_unavailable"
+    return stale + `<div class="warn">index ${state.status === "index_unavailable"
       ? "unavailable — Loom unreachable" : "empty — search returned nothing"}</div>`;
-    return;
   }
-  if (open === null && state.categories.length) open = state.categories[0].category;
-  app.innerHTML = stale + state.categories.map(c => {
+  const cats = state.categories || [];
+  if (!cats.length) {
+    // C1: healthy Loom, nothing over threshold (every cold boot, any decay to
+    // empty). Say so out loud rather than going blank.
+    return stale + `<div class="rest"><span class="dot">●</span> index healthy — nothing ranking yet</div>`;
+  }
+  return stale + cats.map(c => {
     const isOpen = c.category === open;
-    const rivets = c.rivets ? ` <span class="rivet">${c.rivets}${ICON.injected}</span>` : "";
+    const rivets = c.rivets ? ` <span class="rivet">${esc(c.rivets)}${ICON.injected}</span>` : "";
     const rows = c.rows.map(r => {
       const icons = Object.entries(r.icons)
-        .map(([agent, kinds]) => `${agent[0].toUpperCase()}${kinds.map(k => ICON[k]).join("")}`)
+        .map(([agent, kinds]) => `${esc(agent[0].toUpperCase())}${kinds.map(k => ICON[k]).join("")}`)
         .join(" ");
-      return `<div class="row"><span class="path">${r.path}</span><span class="icons">${icons}</span></div>`;
+      return `<div class="row"><span class="path">${esc(r.path)}</span><span class="icons">${icons}</span></div>`;
     }).join("");
-    return `<div class="cat ${isOpen ? "open" : "dim"}" data-cat="${c.category}">
-      <div class="hdr"><span>${c.category}</span><span>${c.count}${rivets}</span></div>
+    return `<div class="cat ${isOpen ? "open" : "dim"}" data-cat="${esc(c.category)}">
+      <div class="hdr"><span>${esc(c.category)}</span><span>${esc(c.count)}${rivets}</span></div>
       <div class="rows">${rows}</div></div>`;
   }).join("");
+}
+
+function bindHeaders() {
   document.querySelectorAll(".cat .hdr").forEach(h => {
-    h.onclick = () => { open = h.parentElement.dataset.cat; };
+    h.onclick = () => {
+      open = h.parentElement.dataset.cat;
+      // I4: the only other caller of render() is the 2s server tick, so without
+      // this a click is invisible for up to 2000ms. force=true because the
+      // click is an explicit render request and must not be swallowed by the
+      // I5 identity check.
+      if (lastState) render(lastState, true);
+    };
   });
 }
 
+function render(state, force) {
+  lastState = state;
+  ensureOpen(state);
+  const html = buildHTML(state);
+  // I5: a wholesale innerHTML rebuild clears any in-progress text selection, so
+  // on an unchanged payload we must not touch the DOM at all.
+  if (!force && html === lastPayload) return;
+  lastPayload = html;
+  document.getElementById("app").innerHTML = html;
+  bindHeaders();
+}
+
+function showFault(message) {
+  // Bypasses render() deliberately, and clears lastPayload so the next good
+  // tick always repaints even if its payload matches what was last rendered.
+  lastPayload = null;
+  document.getElementById("app").innerHTML = `<div class="warn">${esc(message)}</div>`;
+}
+
 const es = new EventSource("/events");
-es.onmessage = e => render(JSON.parse(e.data));
-es.onerror = () => {
-  document.getElementById("app").innerHTML =
-    '<div class="warn">feed disconnected</div>';
+es.onmessage = e => {
+  let state;
+  try {
+    state = JSON.parse(e.data);
+  } catch (err) {
+    // m8: an uncaught SyntaxError would leave stale content with no signal.
+    showFault("malformed update from server — display is stale");
+    return;
+  }
+  render(state);
 };
+es.onerror = () => showFault("feed disconnected");
 </script>

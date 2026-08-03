@@ -32,6 +32,21 @@ def ev(role, text, touches=()):
                      role=role, text=text, touches=list(touches))
 
 
+def test_bind_defaults_to_loopback(monkeypatch):
+    """C3: the panel renders vault paths derived from live conversation and the
+    server has no auth. Binding 0.0.0.0 by default publishes that to every LAN
+    device and to anything arriving over the network-wide WireGuard. Loopback is
+    the default; exposure must be an explicit act."""
+    monkeypatch.delenv("SB_BIND", raising=False)
+    assert Config.from_env().bind == "127.0.0.1"
+
+
+def test_bind_honours_env_override(monkeypatch):
+    """The opt-in half: LAN access is still available, just deliberate."""
+    monkeypatch.setenv("SB_BIND", "0.0.0.0")
+    assert Config.from_env().bind == "0.0.0.0"
+
+
 def test_ingest_records_touches_even_when_nothing_ranks(tmp_path):
     """Spec §4.1: the ledger is live at MVP, independent of retrieval."""
     led = TouchLedger(tmp_path / "l.jsonl")
