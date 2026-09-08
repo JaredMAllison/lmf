@@ -162,36 +162,27 @@ Required before planning, per the constitution's Governance section.
 | VIII. Identity Is Opt-In, Not Default | ✅ **Strongest fit.** FR-019 makes non-enrolment the default and enforces it physically rather than by policy. |
 | IX. Building for My People | ✅ Originating need is an object-permanence and working-memory deficit, not a market average. |
 
-### 🔴 Two constraints require explicit operator approval before planning
+### Constraint resolutions — operator, 2026-09-07
 
-**1. Message queue — the constitution forbids one without justification.**
+**1. ✅ Message queue — APPROVED.**
 
-> *"Services communicate via HTTP REST on the Docker internal network... No WebSocket, no gRPC, no message queues unless explicitly justified and approved."*
+The constitution forbids message queues *"unless explicitly justified and approved."* Operator approved MQTT on 2026-09-07. Justification of record: constrained ESP32 nodes speak MQTT natively and nothing else; **Last Will and Testament has no HTTP equivalent**, so FR-010 (node-down detection without polling) would degrade over REST into a polling loop that is slower and fails silently in exactly the case it exists to catch. Eight nodes at low cadence is trivial broker load.
 
-**MQTT is a message queue.** The justification, offered for approval rather than assumed:
+**2. ✅ Hub host — IVY (`10.0.0.23`).**
 
-- Constrained ESP32 nodes are the canonical MQTT client; the existing firmware (ESPresense) speaks MQTT natively and nothing else.
-- **Last Will and Testament has no HTTP equivalent.** FR-010 — node-down detection without polling — is a broker-provided guarantee. Over REST it becomes a polling loop that is strictly worse: slower to detect, and it fails silently in exactly the case it exists to catch.
-- Eight nodes publishing at low cadence is well inside a broker's trivial range; no operational burden is being taken on.
+Ubuntu, always on, Docker-clean, publickey-only SSH. Satisfies the constitution's Docker mandate without the SteamOS immutable-rootfs problem and without Gretchen's sleep problem. **Three consequences follow from the choice and belong in the design, not in someone's memory:**
 
-⚠️ If approval is withheld, FR-010 and FR-011 must be redesigned around polling, and node-down detection degrades from immediate to interval-bounded.
+- 🔴 **Ivy is shared with Fritz** (`AllowUsers fritz_admin jared_admin`), who administers services on it. **The co-administrator of the box holding the household's location trace is himself a potential data subject** — one of the bedrooms in scope. This is not necessarily wrong; mutual visibility may be preferable to a trace held on a box only one resident controls. It must be a stated property rather than an accident of host selection.
+- ⚠️ **Encryption at rest follows established operator precedent** — Gretchen's restic backups to Ivy are encrypted *specifically because Ivy is shared*. The same reasoning applies to this store. **Stated honestly: a running service must read its own data, so encryption-at-rest protects the store only while the service is stopped.** Against a co-administrator with root it is largely ceremonial during operation. Filesystem permissions and a dedicated service user do most of the real work. [NEEDS CLARIFICATION: whether encryption at rest is wanted given that limitation.]
+- ⚠️ **A service updater runs on Ivy at 05:00 daily** and may restart services. This produces a **predictable daily gap**, which the design already handles via FR-012 gap markers — and which turns SC-003 into a property exercised every single day rather than a rare edge case. The container's `restart: unless-stopped` policy covers recovery. Ivy is also Gretchen's sole DNS server, so Ivy downtime has consequences beyond this feature.
 
-**2. Hub host — [NEEDS CLARIFICATION].**
+**3. ✅ Storage cadence and retention — proposed default.**
 
-The constitution requires Docker with `restart: unless-stopped` and explicitly forbids systemd. ⚠️ This conflicts with instance-level `marlin-adr-008`, which chose systemd user services; the constitution governs for framework features, so Docker it is — but the host is unresolved:
+🗣️ **Assistant's judgment call, offered for correction rather than approval.** Nodes publish on **change of state** — a tag's nearest node changes, or its RSSI moves beyond a threshold — **plus a fixed keepalive interval** regardless of activity, since FR-004 requires negative observations and FR-011 requires heartbeats independent of sightings.
 
-| Candidate | For | Against |
-|---|---|---|
-| **Steam Deck** (`10.0.0.68`) | Always on, docked, operator-owned, expendable | 🔴 SteamOS 3 has an **immutable rootfs**; Docker is awkward there |
-| **Ivy** (`10.0.0.23`) | Ubuntu, always on, Docker-clean | ⚠️ **Shared server** — a location trace of the household on shared infrastructure |
-| **Gretchen** (`10.0.0.8`) | Runs the rest of the stack | 🔴 Laptop; it sleeps, and a sleeping hub silently loses the negative observations FR-004 depends on |
-| **Bazza** (`10.0.0.78`) | — | 🔴 Degraded; SSH keys rejected |
+At a 30-second keepalive across 8 nodes that is roughly 23,000 records per day before events, on the order of a few MB/day as JSONL — one file per day, per the constitution's flat-file mandate. Around 1–2 GB/year uncompressed, and it compresses well.
 
-**No candidate is clean.** This must be resolved before planning.
-
-**3. Storage volume — [NEEDS CLARIFICATION].**
-
-The constitution mandates flat files and forbids any external data store. Observation cadence therefore has a hard ceiling that a database would not impose. Cadence was established as fully relaxable during design — coherence within an observation is the only hard timing requirement — so this is tractable, but the specific cadence and retention policy are undecided and interact directly with the flat-file constraint.
+**Raw observations are retained indefinitely at first.** FR-002 exists so a fingerprinting layer added later can be applied to historical data; a retention policy that discards raw vectors would quietly foreclose the very deferral the data model was built to preserve. Revisit when measured volume exists, not before.
 
 ---
 
