@@ -67,3 +67,15 @@ The people most harmed by illegible systems are least positioned to instrument t
 Behavioral trust is load-bearing. A feature that works 90% of the time may be net negative if the uncertainty cost exceeds the offload benefit. Trust bugs ship before features. A broken flow the operator depends on is P0 regardless of what else is queued.
 
 **Test:** Can the operator depend on this feature being available and correct every time they reach for it?
+
+---
+
+## Security and Custody
+
+Security and custodial-data doctrine is **not restated here.** It lives in one
+canonical place: [[lmf-adr-030-credential-custody-and-pii-principles]] —
+credential custody tiers (S/C/R/D) and the custodian principles that enter every
+design, in the same `**Test:**` form as the principles above.
+
+Read it as `git show main:spec/adrs/lmf-adr-030-credential-custody-and-pii-principles.md`,
+never from a working tree ([[lmf-adr-029-decisions-reachable-from-main]]).
