@@ -53,6 +53,14 @@ This is an LMF-level decision applying to all deployments: Ariel von Marlin, Ari
 - **Facts must stay retrieved:** vault state, dates, medical details. Baked facts go stale silently, are stated with confidence, and cannot cite a source, which breaks provenance.
 - **The prompt remains the override layer.** Weights set the default disposition; the orchestrator still assembles current state and corrections on top.
 
+**Why bake: adherence first, context second.**
+- **Adherence (primary).** Small models follow long system prompts unreliably: instructions at the start and end hold, the middle drifts, and a rule that is only *stated* each turn can be dropped under load. A trained disposition does not depend on the model attending to it. For a ~7B model this is likely the larger benefit.
+- **Context budget (secondary, real).** The binding constraint is the context window, not raw VRAM. Marlin's orchestrator runs with `num_ctx` 8192; `JARED_PROFILE.md` alone is ~1,200 tokens and `System/Memory/` totals ~55K tokens, so persona text already competes with vault reads and replies for a fixed budget. Every persona token baked out is returned to working material.
+- **VRAM (minor).** Context is held in the KV cache, roughly 55 KB per token for a Qwen2.5-7B-class model, so a few thousand persona tokens is a few hundred MB. An adapter costs tens of MB, or nothing once merged into the base.
+- **What it does not buy.** Reasoning is done by the weights, not by free VRAM; freed context buys room for more material to reason *over* and longer thinking output. The prompt does not reach zero: current state, recent corrections and facts are still assembled per turn.
+
+*Figures witnessed 2026-09-21 on Gretchen (`~/git/ariel/init.py`, `System/Memory/`); the per-token KV figure is an estimate from the model architecture, not measured.*
+
 **Per-operator adapters.** A LoRA adapter is a small, swappable file on a shared base model. That maps onto multi-operator instances: one base model, one adapter per operator, selected the way `MARLIN_OPERATOR` selects the operator lens today.
 
 **Tension with this ADR.**
