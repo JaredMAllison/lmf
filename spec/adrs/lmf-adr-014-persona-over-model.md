@@ -60,4 +60,10 @@ This is an LMF-level decision applying to all deployments: Ariel von Marlin, Ari
 - *Persona vs. model* gains a third term. The adapter is persona-bearing but lives in infrastructure. The split would become **base model** (infrastructure, swappable), **adapter** (persona, versioned per operator), **prompt** (current state and overrides).
 - *Inspectability.* A prompt is human-readable and diffable; weights are not. A doctrine change becomes a retrain, and the adapter would need its training data and source-doctrine commit recorded to stay traceable.
 
+**Relation to the fitting process.** The correction ledger ([[lmf-adr-027-correction-ledger]]) already produces the training data. A flagged correction is a preference pair as recorded: what the assistant said is *rejected*, the operator's correction is *chosen*. Baking would be a fourth stage after flag → tag → promote: **compile** the promoted set into the adapter. Fitting sessions ([[behavioral-neurology-fitting]]) become the curation step with no added work.
+
+- **The adapter is a build artifact, never a source.** adr-027 makes revocability first-class ("only as permanent as I find it useful"). Weights cannot un-learn one rule, so the adapter is always rebuilt in full from the vault's promoted feedback. Demoting a rule stays cheap: drop it and rebuild. The vault remains the source of truth.
+- **Operation, not init.** At init there is almost nothing to train on; the profile is still forming ([[lmf-adr-018-louisoix-init-phase]]). Baking pays off once fitting has accumulated corrections. In operation it is a periodic recompile, on a cadence or when promotions accumulate, never continuous online learning, which would drift without an audit trail.
+- **An optional extension, never a requirement.** Training needs a GPU. An instance at the hardware floor must be fully functional on prompts alone, so baking cannot be a requirement of the core fitting process. Operator-confirmed 2026-09-21.
+
 **Preconditions before this could be proposed:** a working local runtime, GPU capacity for QLoRA on a ~7B base, and a training-data pipeline that can be regenerated from the vault on each doctrine change.
