@@ -31,3 +31,33 @@ This is an LMF-level decision applying to all deployments: Ariel von Marlin, Ari
 
 **Requires:**
 - System prompt explicitly instructs the model to identify as Ariel, never as the underlying model name
+
+## Addendum 2026-09-21: persona in weights (exploratory, not adopted)
+
+*This addendum records a hypothesis. It does not change the Decision above, and nothing in it is adopted. Adopting any part of it would require updating or superseding this ADR first ([[lmf-adr-026-adr-governance-and-namespacing]] §3).*
+
+**The question.** The Decision assumes the persona lives entirely in the prompt: the orchestrator assembles it each turn and the model is interchangeable. Can the operator profile, assistant identity and LMF doctrine instead be carried by the model's weights, deeper than an orchestrated prompt? Yes. Open-weight models only; closed hosted models expose no weights.
+
+**Layers, shallowest to deepest:**
+
+| Layer | What it does |
+|---|---|
+| Prompt (current) | Persona reassembled per turn; edits are instant |
+| Context distillation | Train on outputs generated *with* the persona prompt, with the prompt removed from the training input; the model behaves as if it were present |
+| Supervised fine-tune (LoRA / QLoRA) | Train on example conversations demonstrating the behavior, not on the source documents |
+| Preference tuning (DPO) | Chosen/rejected pairs; suited to "never do X" rules (no directives, no close prompts before 23:00) |
+| Activation steering | Edit internal activations directly; research-grade |
+
+**Bake vs. retrieve boundary.**
+- **Dispositions bake well:** tone, values, the Covenant, how to work with the operator's neurology. Constitution-style training is precedent.
+- **Facts must stay retrieved:** vault state, dates, medical details. Baked facts go stale silently, are stated with confidence, and cannot cite a source, which breaks provenance.
+- **The prompt remains the override layer.** Weights set the default disposition; the orchestrator still assembles current state and corrections on top.
+
+**Per-operator adapters.** A LoRA adapter is a small, swappable file on a shared base model. That maps onto multi-operator instances: one base model, one adapter per operator, selected the way `MARLIN_OPERATOR` selects the operator lens today.
+
+**Tension with this ADR.**
+- *"Model swaps without identity disruption"* weakens. An adapter is trained against one specific base model, so swapping the base means retraining the persona.
+- *Persona vs. model* gains a third term. The adapter is persona-bearing but lives in infrastructure. The split would become **base model** (infrastructure, swappable), **adapter** (persona, versioned per operator), **prompt** (current state and overrides).
+- *Inspectability.* A prompt is human-readable and diffable; weights are not. A doctrine change becomes a retrain, and the adapter would need its training data and source-doctrine commit recorded to stay traceable.
+
+**Preconditions before this could be proposed:** a working local runtime, GPU capacity for QLoRA on a ~7B base, and a training-data pipeline that can be regenerated from the vault on each doctrine change.
