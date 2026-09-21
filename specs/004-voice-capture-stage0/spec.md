@@ -7,21 +7,23 @@
 
 **Governing decisions**: `wearable-adr-001` (local-first capture, accepted) · `wearable-adr-002` (provenance ladder, accepted) · `wearable-adr-003` (failover is a legible mode, accepted) · `wearable-adr-008` (three declared modes, passive keep-all, **proposed**) · `marlin-adr-005` (mode is operator-declared) · `marlin-adr-049` (voice is an LMF feature). Project: Marlin `Projects/wearable-marlin-terminal.md`, Stage 0.
 
-**Scope**: Off and Passive, the mode guard, local capture, sync to the base, and transcription into the inbox. **Active mode is out of scope for Stage 0.** It is specified in wearable-adr-008 but needs a command runtime that does not yet exist; Stage 0 only reserves its place in the mode control.
+**Scope**: Off and Passive, the mode guard, local capture, sync to the base, and transcription into a transcript store (not the inbox). **Active mode is out of scope for Stage 0.** It is specified in wearable-adr-008 but needs a command runtime that does not yet exist; Stage 0 only reserves its place in the mode control.
 
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 — Passive capture lands in the vault without touching anything (Priority: P1)
 
-The operator sets the phone to Passive at home and goes about his day, thinking aloud. Hours later, what he said is in his Marlin inbox as text, marked voice-origin and linked to the original audio. He did nothing after choosing the mode.
+The operator sets the phone to Passive at home and goes about his day, thinking aloud. Hours later, what he said is in the **transcript store** as text, marked voice-origin and linked to the original audio. He did nothing after choosing the mode.
+
+Transcripts do **not** go straight to the inbox. Passive keep-all produces hours of text a day, and the inbox is the operator's verbatim capture buffer. Moving material from transcripts to the inbox or vault is a separate processing step, out of scope for Stage 0 (operator, 2026-09-21).
 
 **Why this priority**: This is the core loop of the whole wearable project: *speak, and have it land in the vault, transcribed, without touching anything.* It is also the cognitive support the operator names as the reason for passive keep-all: he cannot reliably decide in the moment what to keep.
 
-**Independent Test**: Set Passive at home, speak several distinct sentences over an hour, leave the phone alone, then check the inbox on the base and the audio archive.
+**Independent Test**: Set Passive at home, speak several distinct sentences over an hour, leave the phone alone, then check the transcript store on the base and the audio archive.
 
 **Acceptance Scenarios**:
 
-1. **Given** the phone is in Passive at home with the built-in mic, **When** the operator speaks and then leaves the phone alone, **Then** the speech appears in the inbox as text marked voice-origin, each entry linked to its audio by id.
+1. **Given** the phone is in Passive at home with the built-in mic, **When** the operator speaks and then leaves the phone alone, **Then** the speech appears in the transcript store as text marked voice-origin, each entry linked to its audio by id, and **nothing is written to the inbox**.
 2. **Given** audio has been captured, **When** the base is unreachable, **Then** capture continues, audio is kept on the phone, and it syncs when the base is reachable again, with nothing lost.
 3. **Given** audio has been transcribed, **When** the operator opens the linked audio, **Then** it plays the exact utterance behind the transcript. The audio is the witness; the transcript is derived.
 
@@ -96,12 +98,12 @@ The mode control offers Active, but selecting it says it is not yet available an
 ### Functional Requirements
 
 - **FR-001**: The system MUST offer three modes (Off, Passive, Active) chosen only by the operator. It MUST never enter Passive or Active on its own.
-- **FR-002**: The system MUST allow switching between Off and Passive with one operator action. [NEEDS CLARIFICATION: if the side button cannot be bound on the A16 without paid software, is a home-screen widget or quick-settings tile an acceptable Stage 0 substitute?]
+- **FR-002**: The system MUST allow switching between Off and Passive with one operator action. The phone's side button is preferred; if it cannot be bound without paid software, a home-screen widget or quick-settings tile is an acceptable Stage 0 substitute (operator, 2026-09-21).
 - **FR-003**: The current mode MUST be visible without unlocking the phone or opening an app.
 - **FR-004**: In Passive, the system MUST keep all captured audio. It MUST NOT depend on the operator declaring what to keep.
 - **FR-005**: Audio MUST be saved on the phone at capture time, before any network activity, and MUST survive loss of connectivity (wearable-adr-001).
 - **FR-006**: Audio MUST sync to the base when the base is reachable, and MUST NOT be removed from the phone until the base has confirmed receipt.
-- **FR-007**: The base MUST transcribe synced audio and append the text to the operator's inbox. Each entry is marked voice-origin and derived, and is linked to its audio by a stable id (wearable-adr-002).
+- **FR-007**: The base MUST transcribe synced audio into a **transcript store separate from the inbox**. Each entry is marked voice-origin and derived, and is linked to its audio by a stable id (wearable-adr-002). Stage 0 MUST NOT write to the inbox.
 - **FR-008**: Audio MUST be stored outside the vault; the vault holds text and the id only (wearable-adr-002 §3).
 - **FR-009**: "At home" MUST mean the base answers on the home network, not merely that a known Wi-Fi network is connected.
 - **FR-010**: Passive with an open or unidentified mic MUST be allowed only at home. When that condition fails, the system MUST drop to Off within 60 seconds and announce the reason.
@@ -124,7 +126,7 @@ The mode control offers Active, but selecting it says it is not yet available an
 
 ### Measurable Outcomes
 
-- **SC-001**: Words spoken in Passive at home appear in the inbox with no operator action after mode selection, and 100% of synced segments get a transcript entry.
+- **SC-001**: Words spoken in Passive at home appear in the transcript store with no operator action after mode selection, and 100% of synced segments get a transcript entry.
 - **SC-002**: Zero audio segments are lost across a disconnect / reconnect cycle.
 - **SC-003**: The toggle changes mode in one action, and the displayed mode matches the actual recording state in 100% of trials.
 - **SC-004**: Leaving home in Passive on the open mic results in Off within 60 seconds, announced, in 100% of trials.
@@ -138,4 +140,5 @@ The mode control offers Active, but selecting it says it is not yet available an
 - Household consent is obtained before Passive is used around the house (operator commitment, wearable-adr-008 §7). The system does not verify consent.
 - **Constitution exception, justified:** the phone-side capture agent cannot run as a Docker container; it runs natively on Android. The base-side receiver and transcriber follow the constitution: a container with `restart: unless-stopped` and `GET /health`.
 - Retention defaults to archive-all (wearable-adr-002 §4). Bulk-volume transcription strategy is deferred beyond Stage 0; 8-hour test volumes are within Gretchen's batch capacity.
+- **Transcript processing** (deciding what moves from transcripts into the inbox or vault) is a separate, later feature.
 - Active mode, the disclosure phrase's recognition, throat-mic detection, location tagging (wearable-adr-006) and connectivity tiers beyond home Wi-Fi are out of scope.

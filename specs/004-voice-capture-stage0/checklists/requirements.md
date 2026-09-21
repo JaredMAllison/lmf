@@ -13,7 +13,7 @@
 
 ## Requirement Completeness
 
-- [ ] No [NEEDS CLARIFICATION] markers remain — *one open: FR-002, the side-button substitute*
+- [x] No [NEEDS CLARIFICATION] markers remain — *FR-002 resolved by operator 2026-09-21*
 - [x] Requirements are testable and unambiguous
 - [x] Success criteria are measurable
 - [x] Success criteria are technology-agnostic (no implementation details)
@@ -40,4 +40,4 @@
 ## Notes
 
 - Governing ADR `wearable-adr-008` is **proposed**, not accepted. Planning may proceed; acceptance of the ADR should precede merge.
-- Resolve FR-002 before `/speckit-plan`.
+- FR-002 resolved. Transcripts go to their own store, not the inbox (operator, 2026-09-21).
