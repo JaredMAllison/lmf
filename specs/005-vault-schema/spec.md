@@ -91,6 +91,7 @@ An inbox item fits no registered type. Enrich proposes a new type (name, family,
 ### Integration
 
 - **FR-016**: `/marlin-capture` and `/marlin-enrich` validate every drafted note before writing it outside the inbox, and fix findings before the write.
+- **FR-016a** *(added 2026-09-26)*: **Known bypass: Knowledge Loom's MCP write tools** (`create_note`, `edit_note`, `replace_lines`, `insert_after_heading`, `append_to_file`) let any MCP client write notes without going through a skill, so FR-016 does not cover them. Until Loom validates its own writes (see *Open questions*), the vault's vendor adapter instructions (`CLAUDE.md`, and later `VAULT.md`) direct the Assistant to create and retype notes through the skills, and to use Loom's raw write tools only for edits that do not touch frontmatter.
 - **FR-017**: `/marlin-enrich` shows findings for each note it touches, with a proposed fix, applied only on approval.
 - **FR-018**: `/marlin-enrich` proposes a new type as a registry diff for inbox items that fit no type; applied only on approval, and the diff must pass FR-009.
 - **FR-019**: If the CLI or registry is unavailable, skills state it plainly and fall back to inbox-only capture.
@@ -149,6 +150,8 @@ The census parser is the 2026-09-26 audit script, promoted and tested.
 - **Development isolation**: no test or development run touches the live vault; only the explicit, operator-reviewed `render docs` in rollout step 2 writes to it.
 
 ## Open questions
+
+- **Knowledge Loom as a registry consumer** *(added 2026-09-26)*. Loom is LMF's canonical grounding service, maintained upstream by Fritz and never forked (`lmf-adr-024`, `lmf-adr-004`), so none of this is built in LMF's copy. It would be an upstream feature request: when `vault-schema.yaml` is present, Loom (1) labels graph nodes by type and family and edges by link field, (2) filters search by type or family, and (3) validates frontmatter on its write tools, closing the FR-016a bypass at the source. The registry stays the declaration and Loom is one consumer of it (`lmf-adr-023` pattern), so the contract never depends on one engine. Loom and this feature also both parse every note; that is not a reason to merge them, but it is a reason not to add a third parser.
 
 - **LMF base schema.** Several types (task, project, daily, adr) likely recur in every instance. An LMF-shipped base registry that vaults extend would serve "contribute upstream"; deferred until a second vault adopts the registry and the overlap is observed rather than guessed.
 - **`author` split.** Defect 1 needs a decision on field names for speaker (quotes) and creator (reading). Recorded here as `legacy` at seeding; the rename is normalization work.
