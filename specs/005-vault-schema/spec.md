@@ -70,13 +70,13 @@ An inbox item fits no registered type. Enrich proposes a new type (name, family,
 ### The registry format
 
 - **FR-001**: The registry is one YAML file, `vault-schema.yaml`, at the vault root, referenced from `VAULT.md` when that file exists. It is the single canonical declaration; every other schema document is generated from it.
-- **FR-002**: The registry declares `schema_version`, `families`, `field_groups`, and `types`.
+- **FR-002**: The registry declares `schema_version`, `families`, `field_groups`, `types`, and optionally `exclude` (directory names or globs the census skips, e.g. `Private`).
 - **FR-003**: A **family** is a named grouping with a description. Families are registry-only; notes never carry a `family:` field.
 - **FR-004**: A **field group** is a named set of field declarations reused by types (e.g. `provenance`, `lifecycle_dates`). A field has one meaning wherever its group is used.
-- **FR-005**: A **field declaration** has a datatype, one of `text | date | enum | link | bool | number`, optionally `list: true`; `required` (default false); for `enum`, `values`; for `link`, `to:` (one or more type names); and optional `meaning`.
+- **FR-005**: A **field declaration** has a datatype, one of `text | date | enum | link | bool | number | map`, optionally `list: true`; `required` (default false); for `enum`, `values`; for `link`, `to:` (one or more type names); and optional `meaning`.
 - **FR-006**: A **type** declares `family`, optional `folder`, `groups`, `fields`, optional `legacy`, and optional `match`.
 - **FR-007**: `legacy` records known drift: renamed fields (`{old: new}`), retired enum values (with their replacement), and retired type names. Legacy usage is a `legacy` finding (informational), never an `invalid` one.
-- **FR-008**: `match` resolves files that follow a foreign format: a path glob and where the type lives (e.g. `metadata.type`), or a fixed type for every matched file (e.g. `SKILL.md` → `skill`).
+- **FR-008**: `match` resolves files that follow a foreign format by path glob (`fnmatch`, where `*` also crosses `/`), assigning the declaring type to every matched file.
 - **FR-009**: The registry is self-validated on load: every `to:` names a declared type, every group referenced exists, no enum is empty, no type is declared twice. A self-check failure is fatal and names the fault.
 
 ### Behaviour
@@ -121,15 +121,18 @@ An inbox item fits no registered type. Enrich proposes a new type (name, family,
 
 ## Architecture
 
-LMF feature at `features/vault-schema/`, Python 3 with PyYAML. Units, each with one responsibility:
+LMF feature at `features/vault_schema/` (underscore for Python imports), CLI `scripts/vault-schema`, Python 3 with PyYAML. Units, each with one responsibility:
 
 | Unit | Responsibility | I/O |
 |---|---|---|
+| `frontmatter.py` | parse frontmatter and wikilinks | none |
 | `registry.py` | load and self-validate the YAML | reads one file |
 | `resolve.py` | path + frontmatter → type | none |
+| `linkindex.py` | wikilink target → file, Obsidian-style | none |
 | `validate.py` | one note → findings | none |
 | `census.py` | walk the vault, parse frontmatter, build the link index, run validation | reads the vault |
 | `render.py` | registry + census → markdown docs, Mermaid map | none (returns text) |
+| `seed.py` | notes → draft registry | none |
 | `cli.py` | argument parsing, output formatting, the one file write for `render docs` | stdout, one file |
 
 The census parser is the 2026-09-26 audit script, promoted and tested.
@@ -157,3 +160,4 @@ The census parser is the 2026-09-26 audit script, promoted and tested.
 - **`author` split.** Defect 1 needs a decision on field names for speaker (quotes) and creator (reading). Recorded here as `legacy` at seeding; the rename is normalization work.
 - **ADR `project:`.** On ADRs it is a namespace display name, not a link. Either declare it as `enum` of namespaces, or rename it (`namespace:`). Seed as `text` with a `legacy` note.
 - **An ADR.** No decision covers a vault entity model; one should be written once this spec is accepted (`lmf-adr-031`).
+- **Deployment for skills.** Skills need a stable path to the CLI that does not depend on which branch `~/git/lmf` is checked out on. Decided in plan B.

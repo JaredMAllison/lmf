@@ -58,3 +58,9 @@ Full inventory of features, skills, and memory types. Each entry tagged:
 | scribe-goals | Word count targets and progress tracking | [instance: Scribner] |
 | scribe-review | Periodic pattern analysis of writing sessions | [instance: Scribner] |
 | scribe-research | Research note capture linked to work | [instance: Scribner] |
+
+## Vault Schema
+
+| Feature | Purpose | Tag |
+|---|---|---|
+| vault-schema | Declared type registry (`vault-schema.yaml`); validate notes, report drift, generate schema docs and a Mermaid map, draft a registry from an existing vault | [universal] |
