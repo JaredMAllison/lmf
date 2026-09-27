@@ -6,7 +6,7 @@
 
 **Input (2026-09-26)**: Operator, on the Marlin vault: "I feel that the current version is quite ad-hoc. Useful, but not centrally organized, or at least not visualizable." → "Lets a crystal clean clean audit along with B. What do we have, what can we generalize to recognizeable entities, etc." → "brainstorm a system foe this. consider lmf doctrine and my won user needs." Trigger: per-project idea notes, a new note type about to be added with no entity model to add it to.
 
-**Evidence**: Marlin `Thinking/vault-entity-audit-2026-09-26.md`. Witnessed census of 1099 notes: 43 `type:` values, 6 documented in `System/Vault/schemas.md`, 156 notes without a type, 9 ranked defects. Only one typed relationship carries real volume (task → project, 234 links).
+**Evidence**: Marlin `Thinking/vault-entity-audit-2026-09-26.md`. Witnessed census of 1099 notes: 42 `type:` values (corrected from 43 on 2026-09-26), 6 documented in `System/Vault/schemas.md`, 156 notes without a type, 9 ranked defects. Only one typed relationship carries real volume (task → project, 234 links).
 
 **Operator decisions (brainstorm, 2026-09-26)**:
 1. **First consumer is the Assistant** (routing, validation, surfacing, knowing what a new note needs); the human map and cheap new types follow.
@@ -110,7 +110,7 @@ An inbox item fits no registered type. Enrich proposes a new type (name, family,
 
 ## Success criteria *(mandatory)*
 
-- **SC-001**: Against a read-only copy of Marlin, `drift` parses 1099 notes and resolves 43 distinct raw `type:` values, matching the audit, before and after seeding.
+- **SC-001**: Against a read-only copy of Marlin, `drift` parses 1099 notes and resolves 42 distinct raw `type:` values, matching the audit, before and after seeding.
 - **SC-002**: After seeding, zero `invalid`-class findings for drift the audit recorded; every audit defect appears as a `legacy`, `link-*`, `parse-error` or `unregistered-type` finding.
 - **SC-003**: The two known parse errors are reported by path on the first run.
 - **SC-004**: Over the first two weeks of use, no note written by capture or enrich outside the inbox has an `invalid`-class finding.
