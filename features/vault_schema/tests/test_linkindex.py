@@ -45,3 +45,11 @@ def test_link_syntax_variants_resolve():
         [("Projects/Alpha.md", "project")],
         [("Projects/Alpha.md", "project")],
     ]
+
+
+def test_folder_path_must_match_folder():
+    # Final review Important 5: Obsidian leaves a wrong-folder link unresolved.
+    idx = LinkIndex([("Folder/Note.md", "t"), ("X/Sub/Y.md", "t"), ("Z/Other/Y.md", "t")])
+    assert idx.lookup("Wrong/Note") == []
+    assert idx.lookup("Sub/Y") == [("X/Sub/Y.md", "t")]
+    assert idx.lookup("Sub/Y.md") == [("X/Sub/Y.md", "t")]

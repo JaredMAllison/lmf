@@ -127,3 +127,54 @@ def test_invalid_yaml_fails(tmp_path):
     p.write_text("types: [unclosed\n")
     with pytest.raises(RegistryError, match="cannot parse"):
         load_registry(p)
+
+
+def test_scalar_where_list_expected_is_one_item():
+    # Final review Important 4: a missing '- ' must not split strings into characters.
+    data = copy_base()
+    data["exclude"] = "Private"
+    data["types"]["task"]["match"] = "Tasks/*"
+    data["types"]["task"]["fields"]["status"]["values"] = "queued"
+    data["types"]["project"]["legacy"]["names"] = "proj"
+    data["types"]["task"]["groups"] = "provenance"
+    reg = parse_registry(data)
+    assert reg.exclude == ("Private",)
+    assert reg.types["task"].match == ("Tasks/*",)
+    assert reg.types["task"].fields["status"].values == ("queued",)
+    assert reg.types["project"].legacy_names == ("proj",)
+    assert "author" in reg.types["task"].fields
+
+
+def test_non_list_non_string_where_list_expected_fails():
+    data = copy_base()
+    data["exclude"] = {"Private": True}
+    with pytest.raises(RegistryError, match="exclude"):
+        parse_registry(data)
+
+
+def test_wrong_shapes_fail_with_named_fault():
+    # Final review Important 3
+    for mutate, needle in [
+        (lambda d: d.__setitem__("families", ["work"]), "families"),
+        (lambda d: d["types"].__setitem__("task", "hello"), "type task"),
+        (lambda d: d["types"]["task"]["fields"].__setitem__("status", "enum"), "field 'status'"),
+        (lambda d: d.__setitem__("types", ["task"]), "types"),
+    ]:
+        data = copy_base()
+        mutate(data)
+        with pytest.raises(RegistryError, match=needle):
+            parse_registry(data)
+
+
+def test_unhashable_yaml_key_fails(tmp_path):
+    p = tmp_path / "vault-schema.yaml"
+    p.write_text("? [a]\n: 1\n")
+    with pytest.raises(RegistryError, match="unhashable"):
+        load_registry(p)
+
+
+def test_non_utf8_registry_fails(tmp_path):
+    p = tmp_path / "vault-schema.yaml"
+    p.write_bytes(b"schema_version: 1\nfamilies: {w\xff: {}}\n")
+    with pytest.raises(RegistryError, match="cannot read"):
+        load_registry(p)

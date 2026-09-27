@@ -63,3 +63,16 @@ def test_census_is_deterministic():
     a = [f.to_dict() for f in run_census(FIXTURE, REG).findings]
     b = [f.to_dict() for f in run_census(FIXTURE, REG).findings]
     assert a == b
+
+
+def test_unreadable_note_is_a_finding_not_a_crash(tmp_path):
+    import os
+    (tmp_path / "vault-schema.yaml").write_text((FIXTURE / "vault-schema.yaml").read_text())
+    note = tmp_path / "locked.md"
+    note.write_text("---\ntype: task\nstatus: queued\n---\n")
+    os.chmod(note, 0)
+    try:
+        result = run_census(tmp_path, load_registry(tmp_path / "vault-schema.yaml"))
+    finally:
+        os.chmod(note, 0o644)
+    assert [(f.path, f.kind) for f in result.findings] == [("locked.md", "parse-error")]

@@ -106,3 +106,31 @@ def test_launcher_runs_from_any_directory(tmp_path):
     )
     assert proc.returncode == 1
     assert json.loads(proc.stdout)["notes"] == 20
+
+
+def test_unreadable_input_file_exits_2(capsys, tmp_path):
+    # Final review Important 2
+    code, out, err = run(["validate", str(tmp_path / "nope.md"), "--vault", str(FIXTURE)], capsys)
+    assert code == 2 and out == "" and err.startswith("vault-schema: ")
+    code, _, err = run(["validate", str(FIXTURE / "Tasks"), "--vault", str(FIXTURE)], capsys)
+    assert code == 2 and err.startswith("vault-schema: ")
+
+
+def test_bad_date_in_vault_does_not_break_validate(capsys, tmp_path):
+    # Final review Critical 1: one bad note must not crash validation of a clean draft.
+    import shutil
+    vault = tmp_path / "v"
+    shutil.copytree(FIXTURE, vault)
+    (vault / "Tasks" / "bad-date.md").write_text("---\ntype: task\nstatus: queued\ncreated: 2026-02-30\n---\n")
+    code, out, _ = run(["validate", str(vault / "Tasks/good-task.md"), "--vault", str(vault)], capsys)
+    assert code == 0 and json.loads(out) == []
+
+
+def test_unexpected_error_exits_2(capsys, monkeypatch):
+    import features.vault_schema.cli as cli
+    def boom(*a, **k):
+        raise RuntimeError("kaboom")
+    monkeypatch.setattr(cli, "run_census", boom)
+    code, out, err = run(["drift", "--vault", str(FIXTURE)], capsys)
+    assert code == 2 and out == ""
+    assert "kaboom" in err

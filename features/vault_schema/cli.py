@@ -66,7 +66,10 @@ def _cmd_validate(args, registry, vault):
                 rel = path.relative_to(vault).as_posix()
             except ValueError:
                 raise UsageError(f"{path} is outside the vault; pass --as REL_PATH") from None
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise UsageError(f"cannot read {path}: {exc.strerror or exc}") from None
     _, _, _, index = scan_vault(vault, registry)
     fm, err = parse_frontmatter(text)
     findings = validate_note(registry, rel, fm, err, resolve_type(registry, rel, fm), index)
@@ -129,6 +132,9 @@ def main(argv=None):
         return 2
     except UsageError as exc:
         print(f"vault-schema: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:  # never exit 1 on a crash: 1 means "findings" (FR-013, FR-019)
+        print(f"vault-schema: internal error: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
 
 

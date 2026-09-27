@@ -22,7 +22,14 @@ class LinkIndex:
         t = target.strip().lower()
         if t in self._by_path:
             return [self._by_path[t]]
-        key = t.split("/")[-1]
-        if key.endswith(".md"):
-            key = key[:-3]
-        return list(self._by_stem.get(key, []))
+        t_noext = t[:-3] if t.endswith(".md") else t
+        hits = list(self._by_stem.get(t_noext.split("/")[-1], []))
+        if "/" in t_noext:
+            # A folder path only matches notes in that folder, like Obsidian.
+            suffix = "/" + t_noext
+            hits = [h for h in hits if _noext("/" + h[0].lower()).endswith(suffix)]
+        return hits
+
+
+def _noext(path):
+    return path[:-3] if path.endswith(".md") else path

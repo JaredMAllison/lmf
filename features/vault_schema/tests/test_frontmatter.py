@@ -57,3 +57,10 @@ def test_extract_links_walks_lists_and_embeds():
 
 def test_extract_links_non_string_is_empty():
     assert extract_links(42) == []
+
+
+def test_impossible_date_is_parse_error_not_crash():
+    # Final review Critical 1: PyYAML raises ValueError, not YAMLError.
+    fm, err = parse_frontmatter("---\ndue: 2026-02-30\n---\n")
+    assert fm is None
+    assert err.startswith("yaml error:")

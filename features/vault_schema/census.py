@@ -56,7 +56,10 @@ def walk_vault(root, exclude):
 
 
 def read_note(root, rel_path):
-    text = (Path(root) / rel_path).read_text(encoding="utf-8", errors="replace")
+    try:
+        text = (Path(root) / rel_path).read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return NoteRecord(rel_path, None, f"unreadable: {exc.strerror or exc}")
     fm, err = parse_frontmatter(text)
     return NoteRecord(rel_path, fm, err)
 

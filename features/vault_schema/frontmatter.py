@@ -34,8 +34,8 @@ def parse_frontmatter(text):
         return None, None
     try:
         data = yaml.safe_load(block)
-    except yaml.YAMLError as exc:
-        return None, "yaml error: " + str(exc).splitlines()[0]
+    except Exception as exc:  # YAMLError, and ValueError for impossible dates like 2026-02-30
+        return None, "yaml error: " + (str(exc).splitlines() or [type(exc).__name__])[0]
     if data is None:
         return {}, None
     if not isinstance(data, dict):
