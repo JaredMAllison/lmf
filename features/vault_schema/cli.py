@@ -5,11 +5,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-from features.vault_schema.census import run_census, scan_vault
+import yaml
+
+from features.vault_schema.census import read_note, run_census, scan_vault, walk_vault
 from features.vault_schema.frontmatter import parse_frontmatter
 from features.vault_schema.registry import RegistryError, load_registry
 from features.vault_schema.render import render_docs, render_map
 from features.vault_schema.resolve import resolve_type
+from features.vault_schema.seed import draft_registry
 from features.vault_schema.validate import validate_note
 
 
@@ -31,6 +34,8 @@ def _parser():
     r = sub.add_parser("render", parents=[common], help="generate docs or a Mermaid map")
     r.add_argument("what", choices=["docs", "map"])
     r.add_argument("--out", help="write docs to this file instead of stdout")
+    s = sub.add_parser("seed", parents=[common], help="draft a registry from the vault's notes")
+    s.add_argument("--exclude", action="append", default=[], help="directory name or glob to skip")
     return parser, sub, common
 
 
@@ -128,7 +133,17 @@ def main(argv=None):
 
 
 # Commands that do not need a registry (seed, Task 9) register here.
-EXTRA_COMMANDS = {}
+def _cmd_seed(args, vault):
+    exclude = tuple(args.exclude)
+    files = list(walk_vault(vault, exclude))
+    notes = [read_note(vault, p) for p, is_md in files if is_md]
+    others = [p for p, is_md in files if not is_md]
+    sys.stdout.write(yaml.safe_dump(draft_registry(notes, others, exclude),
+                                    sort_keys=False, allow_unicode=True))
+    return 0
+
+
+EXTRA_COMMANDS = {"seed": _cmd_seed}
 
 
 if __name__ == "__main__":
