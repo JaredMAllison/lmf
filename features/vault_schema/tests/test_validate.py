@@ -116,3 +116,15 @@ def test_finding_serialises():
         "field": "status", "detail": "required field 'status' is missing", "suggested_fix": None,
     }
     assert f.informational is False
+
+
+def test_text_accepts_yaml_auto_typed_dates():
+    # Acceptance finding: `title: 2026-05-11` is text the author wrote, but YAML
+    # loads it as a date. A text field must accept it.
+    reg = parse_registry({
+        "schema_version": 1, "families": {"record": {}},
+        "types": {"daily": {"family": "record", "fields": {"title": {"type": "text"}}}},
+    })
+    fm = {"type": "daily", "title": datetime.date(2026, 5, 11)}
+    res = resolve_type(reg, "Daily/2026-05-11.md", fm)
+    assert validate_note(reg, "Daily/2026-05-11.md", fm, None, res, IDX) == []

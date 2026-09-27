@@ -100,7 +100,9 @@ def _check_item(path, spec, fspec, item, link_index):
     if datatype == "link":
         return _check_link(path, spec, fspec, item, link_index)
     if datatype == "text":
-        ok = isinstance(item, (str, int, float)) and not isinstance(item, bool)
+        # YAML loads unquoted ISO dates as date objects; in a text field they are
+        # still text the author wrote (e.g. `title: 2026-05-11`).
+        ok = isinstance(item, (str, int, float, datetime.date)) and not isinstance(item, bool)
     elif datatype == "date":
         ok = isinstance(item, datetime.date) or (isinstance(item, str) and bool(ISO_DATE.match(item)))
     elif datatype == "bool":
