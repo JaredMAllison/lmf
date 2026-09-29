@@ -3,7 +3,9 @@ package lmf.voice.core
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * "At home" means the base answered recently (FR-009), not that a known Wi-Fi network is up.
+ * "At home" means the base answered recently over a non-VPN route (FR-009, wearable-adr-010),
+ * not that a known Wi-Fi network is up. WireGuard reaches the base from anywhere, so an answer
+ * that came over the VPN proves nothing about location and is ignored.
  *
  * Timing budget for FR-010's 60 seconds: the platform probes the base every 10 s and ticks the
  * machine every 5 s. If the base stops answering right after a success, [atHome] turns false
@@ -16,7 +18,9 @@ class HomeTracker(private val staleAfterMs: Long = 45_000) {
     // The probe and the tick run on different threads, so the last answer is shared state.
     private val lastAnswerMs = AtomicLong(NEVER)
 
-    fun baseAnswered(atMs: Long) {
+    /** Record a successful probe. [viaVpn] is whether the probe's network was a VPN. */
+    fun baseAnswered(atMs: Long, viaVpn: Boolean) {
+        if (viaVpn) return
         lastAnswerMs.accumulateAndGet(atMs, ::maxOf)
     }
 

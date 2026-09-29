@@ -312,7 +312,7 @@ Claude-Session: https://claude.ai/code/session_01YK4Hi3cmZm4ZLpE4ddGMTG"
 
 **Interfaces:**
 - Consumes: nothing.
-- Produces: `class HomeTracker(staleAfterMs: Long = 45_000) { fun baseAnswered(atMs: Long); fun atHome(nowMs: Long): Boolean }`. The platform (plan 3) calls `baseAnswered` on each successful probe of the base, and builds `Conditions(atHome = tracker.atHome(now), …)` for every `ModeMachine.step`. Times are monotonic milliseconds.
+- Produces: `class HomeTracker(staleAfterMs: Long = 45_000) { fun baseAnswered(atMs: Long); fun atHome(nowMs: Long): Boolean }`. ⚠️ *Superseded after execution (2026-09-29): the signature is now `baseAnswered(atMs, viaVpn: Boolean)`, per `wearable-adr-010`.* The platform (plan 3) calls `baseAnswered` on each successful probe of the base, and builds `Conditions(atHome = tracker.atHome(now), …)` for every `ModeMachine.step`. Times are monotonic milliseconds.
 
 - [ ] **Step 1: Write the failing test**
 

@@ -9,7 +9,7 @@
 
 **Input (2026-09-22)**: Proposal 1b ordered — throat-mic chain, carrier, no second phone, no power bank. Operator decisions this session: absorb the throat mic into Stage 0; mic identity **declared, with presence detection underneath**; build a purpose-built Android app rather than a Termux script; build the live transcript now rather than defer it ("I'm worried about anything I put off becoming technical debt later"); Active in scope, triggered by the kit's PTT; fixed verbs with unrecognised speech captured verbatim; PTT works in Off, bounded to the hold.
 
-**Governing decisions**: `wearable-adr-001` (local-first capture, accepted) · `wearable-adr-002` (provenance ladder, accepted) · `wearable-adr-003` (failover is a legible mode, accepted) · `wearable-adr-008` (three declared modes, passive keep-all, **proposed**) · `wearable-adr-009` (purpose-built Android app, **proposed**) · `marlin-adr-005` (mode is operator-declared) · `marlin-adr-040` (universal capture, gated response) · `marlin-adr-049` (voice is an LMF feature) · `marlin-adr-067` (transcripts get their own Loom index — **proposed, not yet on `main`**). Project: Marlin `Projects/wearable-marlin-terminal.md`, Stage 0.
+**Governing decisions**: `wearable-adr-001` (local-first capture, accepted) · `wearable-adr-002` (provenance ladder, accepted) · `wearable-adr-003` (failover is a legible mode, accepted) · `wearable-adr-008` (three declared modes, passive keep-all, **proposed**) · `wearable-adr-009` (purpose-built Android app, **proposed**) · `marlin-adr-005` (mode is operator-declared) · `marlin-adr-040` (universal capture, gated response) · `marlin-adr-049` (voice is an LMF feature) · `marlin-adr-067` (transcripts get their own Loom index — **proposed, not yet on `main`**) · `wearable-adr-010` (home means base answered off-VPN, accepted). Project: Marlin `Projects/wearable-marlin-terminal.md`, Stage 0.
 
 **Scope**: Off, Passive and Active; the mode guard; declared mic identity with detach detection; local capture; sync to the base; transcription into a transcript store (not the inbox); and the Live Privacy Feed. **Out of scope**: transcript processing (what moves from transcripts into the inbox or vault), location tagging (`wearable-adr-006`), connectivity tiers beyond home Wi-Fi and a reachable base, and open-ended natural-language commands.
 
@@ -149,7 +149,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - **FR-002**: The system MUST allow switching between Off and Passive with one operator action. A quick-settings tile or notification action is acceptable; the phone's side button is preferred if bindable without paid software.
 - **FR-003**: The current mode MUST be visible without unlocking the phone or opening an app.
 - **FR-004**: In Passive, the system MUST keep all captured audio. It MUST NOT depend on the operator declaring what to keep.
-- **FR-009**: "At home" MUST mean the base answers on the home network, not merely that a known Wi-Fi network is connected.
+- **FR-009**: "At home" MUST mean the base answered over a network that is **not a VPN**, not merely that a known Wi-Fi network is connected. An answer over a VPN MUST NOT count, because WireGuard reaches the base from anywhere (`wearable-adr-010`, amended 2026-09-29).
 - **FR-010**: Passive with an open or unidentified mic MUST be allowed only at home. When that condition fails, the system MUST drop to Off within 60 seconds and announce the reason.
 - **FR-011**: The system MUST treat an unidentified mic as an open mic.
 - **FR-012**: After any restart, the mode MUST be Off until the operator sets it.
@@ -229,5 +229,6 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 
 ## Revision history
 
+- **2026-09-29** — FR-009 amended: a base answer over a VPN does not mean home (`wearable-adr-010`). The original wording failed open, because the phone reaches the base over WireGuard from anywhere.
 - **2026-09-22** — Throat mic absorbed into Stage 0 (retires the built-in-mic-only assumption). Mic identity declared with presence detection (US4, FR-017–FR-020). Live Privacy Feed pulled in from `wearable-adr-008` item 2 (US5, FR-033–FR-035). Active pulled into scope with a PTT trigger and a fixed verb set (US6, FR-014, FR-028–FR-032). Runtime changed from Termux to a purpose-built app (`wearable-adr-009`). Storage, bitrate, tiering and transcript-index requirements added (FR-021–FR-027). Old FR-014 (Active unavailable placeholder) withdrawn.
 - **2026-09-21** — Created.
