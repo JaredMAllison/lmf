@@ -1,17 +1,23 @@
 """Tier old audio off the base to the backup tier (FR-027): archive, verify, and only then delete.
 
 Run on the HOST, not in the container: it needs the backup repository's credentials (restic,
-from the environment: RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE). Standard library only.
+from the environment: RESTIC_REPOSITORY, RESTIC_PASSWORD_FILE). The repository must be stated and
+must be remote: a stale or local value in the shell would otherwise receive the only copy.
+Standard library only.
 
     python3 -m voice_base.tiering --data ~/Documents/vault/voice              # preview
     python3 -m voice_base.tiering --data ~/Documents/vault/voice --apply      # archive and remove
 
-Archives go into snapshots tagged `voice-archive`. A nightly `restic forget --tag automated`
-never selects them, so tiered audio is kept, never aged out (wearable-adr-002 §4: archive,
-don't delete). Only the `.opus` leaves the base; its metadata and transcript stay, and a
+Archives go into snapshots tagged `voice-archive`. A `restic forget --tag automated` never
+selects them. Any forget WITHOUT a tag filter must carry `--keep-tag voice-archive`, or it will
+age them out (wearable-adr-002 §4: archive, don't delete).
+
+Before deleting anything, every archived file is read back with `restic dump` and its sha256
+must equal the segment's recorded hash, as must the local file's. Only the `.opus` leaves the base; its metadata and transcript stay, and a
 record in `tiered/<id>.json` says which snapshot holds the audio.
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -55,14 +61,27 @@ def restic_archive(paths, env, host):
     raise RuntimeError("restic backup reported no snapshot")
 
 
+def _expected_sha(audio: Path) -> str:
+    return json.loads(audio.with_suffix(".json").read_text())["sha256"]
+
+
 def restic_verify(snapshot, paths, env):
-    """True only if every file is in the snapshot at the same size as on disk."""
-    nodes = {}
-    for line in _restic(["ls", "--json", snapshot], env).splitlines():
-        n = json.loads(line)
-        if n.get("type") == "file":
-            nodes[n["path"]] = n.get("size")
-    return all(nodes.get(str(Path(p).resolve())) == Path(p).stat().st_size for p in paths)
+    """True only if every file reads back from the snapshot with the segment's recorded sha256,
+    and the local file still has that hash too. Reads the archived bytes; a listing is not proof."""
+    for p in paths:
+        p = Path(p).resolve()
+        want = _expected_sha(p)
+        archived = subprocess.run(["restic", "dump", snapshot, str(p)], env=env, check=True, capture_output=True).stdout
+        if hashlib.sha256(archived).hexdigest() != want or hashlib.sha256(p.read_bytes()).hexdigest() != want:
+            return False
+    return True
+
+
+def restic_repository_id(env) -> str:
+    return json.loads(_restic(["cat", "config"], env))["id"]
+
+
+REMOTE_SCHEMES = ("sftp:", "rest:", "s3:", "b2:", "azure:", "gs:", "swift:", "rclone:")
 
 
 def _write_atomic(path: Path, text: str):
@@ -75,19 +94,29 @@ def _write_atomic(path: Path, text: str):
     os.replace(tmp, path)
 
 
-def tier(root, today, retain_days=30, apply=False, env=None, archive=None, verify=None, host=None):
+def tier(root, today, retain_days=30, apply=False, env=None, archive=None, verify=None, host=None,
+         allow_local=False, repository_id=None):
     """Preview (apply=False) or perform the tiering. Returns a report; never raises past it."""
     root = Path(root).resolve()
     env = env if env is not None else dict(os.environ)
     host = host or os.uname().nodename
     archive = archive or (lambda paths: restic_archive(paths, env, host))
     verify = verify or (lambda snap, paths: restic_verify(snap, paths, env))
+    repository_id = repository_id or (lambda: restic_repository_id(env))
     ids = candidates(root, today, retain_days)
     report = {"candidates": ids, "snapshot": None, "deleted": [], "error": None}
     if not apply or not ids:
         return report
+    repo = env.get("RESTIC_REPOSITORY", "")
+    if not repo:
+        report["error"] = "RESTIC_REPOSITORY is not set: nothing was deleted"
+        return report
+    if not repo.startswith(REMOTE_SCHEMES) and not allow_local:
+        report["error"] = f"{repo!r} is not a remote repository (the backup tier): nothing was deleted"
+        return report
     paths = {sid: _audio(root, sid) for sid in ids}
     try:
+        repo_id = repository_id()
         snap = archive(list(paths.values()))
         report["snapshot"] = snap
         if not verify(snap, list(paths.values())):
@@ -97,13 +126,23 @@ def tier(root, today, retain_days=30, apply=False, env=None, archive=None, verif
         report["error"] = f"{type(e).__name__}: {e}: nothing was deleted"
         return report
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    errors = []
     for sid, audio in paths.items():
-        meta = json.loads(audio.with_suffix(".json").read_text())
-        stone = {"id": sid, "snapshot": snap, "path": str(audio), "size": audio.stat().st_size,
-                 "sha256": meta["sha256"], "tiered_at": now}
-        _write_atomic(root / "tiered" / f"{sid}.json", json.dumps(stone))  # the record first
-        audio.unlink()                                                      # then the delete
-        report["deleted"].append(sid)
+        record = root / "tiered" / f"{sid}.json"
+        try:
+            stone = {"id": sid, "snapshot": snap, "repository_id": repo_id, "path": str(audio),
+                     "size": audio.stat().st_size, "sha256": _expected_sha(audio), "tiered_at": now}
+            _write_atomic(record, json.dumps(stone))  # the record first
+            try:
+                audio.unlink()                          # then the delete
+            except Exception:
+                record.unlink(missing_ok=True)          # never claim tiered while the audio is still here
+                raise
+            report["deleted"].append(sid)
+        except Exception as e:
+            errors.append(f"{sid}: {type(e).__name__}: {e} (kept)")
+    if errors:
+        report["error"] = "; ".join(errors)
     return report
 
 
@@ -118,8 +157,10 @@ def main(argv=None) -> int:
     ap.add_argument("--retain-days", type=int, default=30)
     ap.add_argument("--host", default=None, help="restic --host for the archive snapshot (match the nightly backup)")
     ap.add_argument("--apply", action="store_true", help="archive and remove; without it, only preview")
+    ap.add_argument("--allow-local", action="store_true", help="accept a local repository (testing only)")
     args = ap.parse_args(argv)
-    report = tier(args.data.expanduser(), date.today(), args.retain_days, args.apply, host=args.host)
+    report = tier(args.data.expanduser(), date.today(), args.retain_days, args.apply, host=args.host,
+                  allow_local=args.allow_local)
     print(json.dumps(report, indent=2))
     return 1 if report["error"] else 0
 

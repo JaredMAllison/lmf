@@ -72,8 +72,11 @@ RESTIC_REPOSITORY=... RESTIC_PASSWORD_FILE=... python3 -m voice_base.tiering --d
 ... --apply
 ```
 
-Run it from `base/`. Archive snapshots are tagged `voice-archive`, so a `restic forget --tag automated` never selects
-them: tiered audio is kept, not aged out. Metadata and transcripts stay on the base; `tiered/<id>.json` names the
+Run it from `base/`. The repository must be **stated and remote** (`sftp:` and similar); a local path is refused unless
+`--allow-local` is given, so a stale shell variable can't receive the only copy. Before deleting, every archived file is
+**read back** (`restic dump`) and must match the segment's recorded sha256. Each `tiered/<id>.json` records the snapshot
+and the repository id. Archive snapshots are tagged `voice-archive`, so `restic forget --tag automated` never selects
+them. ⚠️ **Any `forget` without a tag filter must add `--keep-tag voice-archive`**, or it will age the archive out. Metadata and transcripts stay on the base; `tiered/<id>.json` names the
 snapshot. Restore a file with `restic dump <snapshot> <path>`. **It is not scheduled;** deciding when to run it is an
 operator decision.
 
