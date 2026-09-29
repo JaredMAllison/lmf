@@ -4,8 +4,8 @@ Body-worn voice capture for an LMF instance: declared modes (Off, Passive, Activ
 ever lowers the mode, declared mic identity, local-first audio, and transcription on the base.
 
 - **Spec:** `specs/004-voice-capture-stage0/spec.md`
-- **Governing decisions:** `wearable-adr-001`, `-002`, `-003`, `-008`, `-009`; `marlin-adr-005`, `-040`, `-049`, `-067`
-- **Plans:** `specs/004-voice-capture-stage0/plans/p1-core.md` and its successors
+- **Governing decisions:** `wearable-adr-001`, `-002`, `-003`, `-008`, `-009`, `-010`; `marlin-adr-005`, `-040`, `-049`, `-067`
+- **Plans:** `specs/004-voice-capture-stage0/plans/` (`p1-core.md`, `p2-base.md`, …)
 
 ## Layout
 
@@ -13,14 +13,39 @@ ever lowers the mode, declared mic identity, local-first audio, and transcriptio
 |---|---|---|
 | `android/core/` | The pure core: modes, guard, home tracking, mic declaration, the frame tee. No Android code. | Any JVM, tests on the build host |
 | `android/app/` | The Android capture agent (plan 3 onward) | The phone |
+| `base/` | Receiver, transcriber, transcript store, liveness recorder | The base, in Docker |
 
 ## Build and test
 
-Toolchain is home-directory only (`wearable-adr-009`):
+The toolchain is home-directory only (`wearable-adr-009`):
 
 ```
 JAVA_HOME=$HOME/.local/opt/jdk-17.0.20.1+1 $HOME/.local/opt/gradle-9.7.1/bin/gradle -p features/voice-capture/android :core:test
+cd features/voice-capture/base && ~/.venvs/whisper/bin/python -m unittest discover -s tests -t .
 ```
+
+The base tests need a Python with `faster-whisper`, `av` and `numpy` (`requirements.txt`). They never load a model.
+
+## The base
+
+A standard-library HTTP service on port 7840. Everything except `/health` needs `Authorization: Bearer <token>`,
+because the LAN is reachable over WireGuard from anywhere (`wearable-adr-010`).
+
+| Route | Purpose |
+|---|---|
+| `GET /health` | `{"status": "ok"}`; the phone's home probe |
+| `PUT /segments/<id>/audio` | Opus bytes, header `X-Sha256` |
+| `PUT /segments/<id>/meta` | Segment metadata JSON (contract: `base/voice_base/segments.py`) |
+| `GET /segments/<id>` | `{"received": true}` once audio and metadata match; the phone deletes its copy only then (FR-006) |
+| `POST /liveness` | `{"agent", "mode"}`, recorded on the base's clock |
+| `GET /liveness/gaps?since_ms=&threshold_ms=` | Gaps up to now, and whether the agent is lapsed right now |
+
+Data lives under one root outside the vault (FR-008): `audio/YYYY/MM/DD/<id>.opus` and `.json`,
+`transcripts/YYYY/MM/DD/<id>.md`, `errors/`, `liveness/`. Transcripts are Markdown with provenance frontmatter,
+meant for **their own** Loom index (`marlin-adr-067`). Nothing is written to any inbox (FR-007).
+
+Deploy with `base/compose.snippet.yml`. Configuration is environment only: `VOICE_BASE_DATA`, `VOICE_BASE_TOKEN_FILE`,
+`VOICE_BASE_PORT`, `VOICE_BASE_MODEL`, `VOICE_BASE_POLL_S`.
 
 ## Safety properties the core guarantees
 
@@ -29,6 +54,7 @@ JAVA_HOME=$HOME/.local/opt/jdk-17.0.20.1+1 $HOME/.local/opt/gradle-9.7.1/bin/gra
 3. Off is sticky: restored conditions never resume recording.
 4. On detach: stop, seal, revoke, Off, announce, in that order.
 5. The file writer sees every frame; the live feed may lose frames, never the writer.
+6. Home means the base answered over a non-VPN route (`wearable-adr-010`).
 
 These are checked over every three-step input sequence and 20,000 random thirty-step sequences
 (`ModeMachineInvariantTest`).

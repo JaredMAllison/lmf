@@ -1,0 +1,4 @@
+# Pinned to the versions tested on Gretchen 2026-09-29.
+faster-whisper==1.2.1
+av==19.0.0
+numpy==2.5.3

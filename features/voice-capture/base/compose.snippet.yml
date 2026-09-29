@@ -1,0 +1,15 @@
+# Add under services: in the instance's docker-compose.yml. Paths are Marlin's (instance config).
+  voice-base:
+    build: ./lmf/features/voice-capture/base
+    environment:
+      - VOICE_BASE_DATA=/data
+      - VOICE_BASE_TOKEN_FILE=/run/secrets/voice-base-token
+      - VOICE_BASE_PORT=7840
+      - VOICE_BASE_MODEL=small
+    volumes:
+      - /home/jared/Documents/vault/voice:/data            # outside the vault (FR-008)
+      - /home/jared/.config/voice-base/token:/run/secrets/voice-base-token:ro
+      - voice-base-models:/models
+    ports:
+      - "7840:7840"
+    restart: unless-stopped
