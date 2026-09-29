@@ -1,0 +1,39 @@
+package lmf.voice.core
+
+/** Recording mode. Only the operator raises it; the guard and a detach only lower it (FR-001). */
+enum class Mode { OFF, PASSIVE, ACTIVE }
+
+/** What the live input is. The guard treats UNKNOWN as OPEN (FR-011). */
+enum class MicType { OPEN, THROAT, UNKNOWN }
+
+/** Who put the mode where it is. */
+enum class SetBy { OPERATOR, GUARD, BOOT }
+
+/** Why the mode is Off, or why a raise was refused. [message] is what the operator is told. */
+enum class OffCause(val message: String) {
+    OPERATOR("Off."),
+    BOOT("Off after restart. Set a mode to start recording."),
+    AWAY_FROM_HOME("Off: the base isn't answering, so the open mic isn't allowed."),
+    UNKNOWN_MIC("Off: the mic isn't declared, so it counts as an open mic, and the base isn't answering."),
+    MIC_DETACHED("Off: the mic was unplugged."),
+    MIC_ATTACHED("Off: a new mic was plugged in. Declare it to resume."),
+    STORAGE_FULL("Off: phone storage is full."),
+    DISABLED("Off: that mode is not enabled for this instance."),
+}
+
+data class ModeState(
+    val mode: Mode,
+    val setBy: SetBy,
+    /** Why the mode is Off; null while recording. */
+    val cause: OffCause?,
+    val mic: MicType,
+    /** An external audio input is attached. The built-in mic is always OPEN. */
+    val externalAttached: Boolean,
+    val atMs: Long,
+)
+
+/** What the world looks like at the moment of a step. Supplied by the platform layer. */
+data class Conditions(val atHome: Boolean, val storageOk: Boolean)
+
+/** Instance configuration. Everything is disabled by default (FR-016). */
+data class Config(val passiveEnabled: Boolean = false, val activeEnabled: Boolean = false)
