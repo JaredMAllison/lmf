@@ -52,3 +52,11 @@ class Store(unittest.TestCase):
     def test_metadata_must_name_the_same_segment(self):
         with self.assertRaises(InvalidSegment):
             self.store.put_meta("20260929T140000Z-ffffffff", json.dumps(meta_for(self.audio)).encode())
+
+    def test_a_torn_liveness_line_is_skipped(self):
+        # Review finding: power loss mid-append leaves a partial line; lapse detection must survive it.
+        self.store.record_liveness(1_000, "a16", "passive")
+        with open(Path(self.tmp.name) / "liveness" / "liveness.jsonl", "a") as f:
+            f.write('{"received_ms": 12')
+        self.store.record_liveness(2_000, "a16", "passive")
+        self.assertEqual(self.store.liveness_times(), [1_000, 2_000])

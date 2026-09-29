@@ -130,14 +130,29 @@ class SegmentStore:
         _atomic_write(self.error_path(sid), json.dumps({"id": sid, "error": message}).encode())
 
     def record_liveness(self, received_ms: int, agent: str, mode: str) -> None:
-        """Append one signal. Appends of one short line are atomic enough for a single writer."""
+        """Append one signal. If a crash left a torn last line, start a fresh line first, so the
+        torn one can't swallow this one."""
         path = self.root / "liveness" / "liveness.jsonl"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a") as f:
-            f.write(json.dumps({"received_ms": received_ms, "agent": agent, "mode": mode}) + "\n")
+        line = json.dumps({"received_ms": received_ms, "agent": agent, "mode": mode}) + "\n"
+        with open(path, "a+b") as f:
+            if f.tell() > 0:
+                f.seek(-1, os.SEEK_END)
+                if f.read(1) != b"\n":
+                    line = "\n" + line
+            f.write(line.encode())
 
     def liveness_times(self):
+        """Every recorded receive time. Lines that don't parse (a torn write) are skipped."""
         path = self.root / "liveness" / "liveness.jsonl"
         if not path.exists():
             return []
-        return [json.loads(line)["received_ms"] for line in path.read_text().splitlines() if line.strip()]
+        times = []
+        for line in path.read_text(errors="replace").splitlines():
+            try:
+                t = json.loads(line)["received_ms"]
+            except (ValueError, KeyError, TypeError):
+                continue
+            if type(t) is int:
+                times.append(t)
+        return times
