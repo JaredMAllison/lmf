@@ -1,0 +1,179 @@
+package lmf.voice.app
+
+import android.media.MediaCodec
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.SystemClock
+import java.io.File
+import java.security.MessageDigest
+import kotlin.random.Random
+import lmf.voice.core.MediaSpans
+import lmf.voice.core.MicType
+import lmf.voice.core.Mode
+import lmf.voice.core.SegmentIds
+import lmf.voice.core.SegmentMeta
+import lmf.voice.core.SegmentPolicy
+
+/**
+ * Writes captured frames as Opus-in-Ogg segments (FR-023): mono, 16 kHz, 24 kbps by default.
+ * Audio is written to the phone before any network activity (FR-005).
+ *
+ * A segment is `<id>.opus.part` while open. Sealing renames it to `<id>.opus` and writes
+ * `<id>.json` last; the sync worker only ever sees segments that have both.
+ *
+ * Called from the capture thread (write) and the agent thread (open, seal, observeMedia),
+ * so every method is synchronized.
+ */
+class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000) {
+
+    private class Open(
+        val id: String, val startWallMs: Long, val startMonoMs: Long,
+        val mic: MicType, val mode: Mode, val declared: Boolean,
+        val codec: MediaCodec, val muxer: MediaMuxer, val part: File,
+    ) {
+        var track = -1
+        var samples = 0L
+        val media = MediaSpans()
+    }
+
+    private var open: Open? = null
+
+    /**
+     * Run once at startup: a crash leaves `<id>.opus.part` (never finalised) or an `<id>.opus`
+     * whose metadata was never written. Neither can sync, so move them to `orphans/` and report
+     * how many, rather than let them sit unseen. Returns the count.
+     */
+    @Synchronized
+    fun recoverOrphans(): Int {
+        val files = dir.listFiles() ?: return 0
+        val orphans = files.filter { f ->
+            f.name.endsWith(".opus.part") || f.name.endsWith(".json.tmp") ||
+                (f.name.endsWith(".opus") && !File(dir, f.name.removeSuffix(".opus") + ".json").exists())
+        }
+        if (orphans.isEmpty()) return 0
+        val target = File(dir, "orphans").apply { mkdirs() }
+        orphans.forEach { it.renameTo(File(target, it.name)) }
+        return orphans.size
+    }
+
+    /** Start a segment. Throws if this phone has no Opus encoder; the caller treats that as "can't record". */
+    @Synchronized
+    fun open(mic: MicType, mode: Mode, declared: Boolean) {
+        check(open == null) { "a segment is already open" }
+        dir.mkdirs()
+        val start = System.currentTimeMillis()
+        val id = SegmentIds.make(start, Random.nextInt())
+        val part = File(dir, "$id.opus.part")
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, SAMPLE_RATE, 1).apply {
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+            setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
+        }
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        codec.start()
+        val muxer = MediaMuxer(part.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        open = Open(id, start, SystemClock.elapsedRealtime(), mic, mode, declared, codec, muxer, part)
+    }
+
+    /** One captured frame. Rolls to a new segment every 5 minutes. */
+    @Synchronized
+    fun write(frame: ShortArray) {
+        val o = open ?: return
+        feed(o, frame, endOfStream = false)
+        if (SegmentPolicy.shouldRoll(o.startMonoMs, SystemClock.elapsedRealtime())) {
+            seal()
+            open(o.mic, o.mode, o.declared)
+        }
+    }
+
+    /** Record whether another app is playing audio right now (FR-024). */
+    @Synchronized
+    fun observeMedia(playing: Boolean) {
+        val o = open ?: return
+        o.media.observe(SystemClock.elapsedRealtime() - o.startMonoMs, playing)
+    }
+
+    /** Finish the open segment, if any: flush the encoder, finalise the file, write its metadata. */
+    @Synchronized
+    fun seal() {
+        val o = open ?: return
+        open = null
+        try {
+            feed(o, ShortArray(0), endOfStream = true)
+        } finally {
+            o.codec.stop(); o.codec.release()
+            if (o.track >= 0) o.muxer.stop()
+            o.muxer.release()
+        }
+        if (o.track < 0) { o.part.delete(); return } // nothing was ever encoded
+        val audio = File(dir, "${o.id}.opus")
+        check(o.part.renameTo(audio)) { "could not seal ${o.id}" }
+        val endWall = o.startWallMs + o.samples * 1000 / SAMPLE_RATE
+        val meta = SegmentMeta(
+            id = o.id, startMs = o.startWallMs, endMs = endWall, mic = o.mic, declared = o.declared,
+            mode = o.mode, bitrate = bitrate, mediaPlaying = o.media.finish(endWall - o.startWallMs),
+            sha256 = sha256(audio),
+        )
+        val tmp = File(dir, "${o.id}.json.tmp")
+        tmp.writeText(meta.toJson())
+        check(tmp.renameTo(File(dir, "${o.id}.json"))) { "could not write metadata for ${o.id}" }
+    }
+
+    private fun feed(o: Open, frame: ShortArray, endOfStream: Boolean) {
+        // The writer never drops a frame (FR-021): wait for an input buffer, draining encoded
+        // output while waiting so the encoder can free one.
+        var index = o.codec.dequeueInputBuffer(TIMEOUT_US)
+        while (index < 0) {
+            drain(o, untilEndOfStream = false)
+            index = o.codec.dequeueInputBuffer(TIMEOUT_US)
+        }
+        run {
+            val buf = o.codec.getInputBuffer(index)!!
+            buf.clear()
+            val bytes = java.nio.ByteBuffer.allocate(frame.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            bytes.asShortBuffer().put(frame)
+            buf.put(bytes)
+            val ptsUs = o.samples * 1_000_000 / SAMPLE_RATE
+            o.samples += frame.size
+            val flags = if (endOfStream) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0
+            o.codec.queueInputBuffer(index, 0, frame.size * 2, ptsUs, flags)
+        }
+        drain(o, untilEndOfStream = endOfStream)
+    }
+
+    private fun drain(o: Open, untilEndOfStream: Boolean) {
+        val info = MediaCodec.BufferInfo()
+        while (true) {
+            val out = o.codec.dequeueOutputBuffer(info, if (untilEndOfStream) TIMEOUT_US else 0)
+            when {
+                out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    o.track = o.muxer.addTrack(o.codec.outputFormat)
+                    o.muxer.start()
+                }
+                out >= 0 -> {
+                    val isConfig = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                    if (!isConfig && info.size > 0 && o.track >= 0) {
+                        o.muxer.writeSampleData(o.track, o.codec.getOutputBuffer(out)!!, info)
+                    }
+                    o.codec.releaseOutputBuffer(out, false)
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                }
+                out == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!untilEndOfStream) return
+            }
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) { val n = input.read(buf); if (n < 0) break; md.update(buf, 0, n) }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private companion object {
+        const val SAMPLE_RATE = 16_000
+        const val TIMEOUT_US = 10_000L
+    }
+}

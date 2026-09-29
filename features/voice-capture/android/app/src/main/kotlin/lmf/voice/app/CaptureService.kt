@@ -21,7 +21,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicLong
+import java.io.File
 import lmf.voice.core.AgentController
 import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
@@ -47,6 +47,7 @@ class CaptureService : Service(), EffectSink {
         private const val TICK_MS = 5_000L
         private const val PROBE_MS = 10_000L
         private const val LIVENESS_MS = 60_000L
+        private const val SYNC_MS = 30_000L
         private const val SAMPLE_RATE = 16_000
         private const val FRAME_SAMPLES = 320 // 20 ms
         private const val MIN_FREE_BYTES = 200L * 1024 * 1024
@@ -70,7 +71,8 @@ class CaptureService : Service(), EffectSink {
     private lateinit var wakeLock: PowerManager.WakeLock
     private var tee: FrameTee? = null
     private var captureThread: Thread? = null
-    private val framesWritten = AtomicLong()
+    private lateinit var writer: OpusSegmentWriter
+    private lateinit var sync: SegmentSync
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -78,6 +80,9 @@ class CaptureService : Service(), EffectSink {
         super.onCreate()
         prefs = Prefs(this)
         client = BaseClient(getSystemService(ConnectivityManager::class.java), { prefs.baseUrl }, { prefs.token })
+        val segments = File(filesDir, "segments")
+        writer = OpusSegmentWriter(segments)
+        sync = SegmentSync(segments, { prefs.baseUrl }, { prefs.token })
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lmf.voice:capture")
             .apply { setReferenceCounted(false) }
@@ -95,9 +100,14 @@ class CaptureService : Service(), EffectSink {
                 startForeground(NOTE_ONGOING, ongoing("Voice: Off", "Starting."),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                 agent.post { controller.let { stateChanged(it.state, it.atHome(now())) } }
+                agent.post {
+                    val n = writer.recoverOrphans()
+                    if (n > 0) alert("$n unfinished segment file(s) from an earlier crash were kept aside on the phone.")
+                }
                 agent.post(tickLoop)
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
+                agent.post(syncLoop)
             }
             ACTION_TOGGLE -> agent.post { controller.toggle(now()) }
             ACTION_STOP -> agent.post {
@@ -126,6 +136,8 @@ class CaptureService : Service(), EffectSink {
     private val tickLoop = object : Runnable {
         override fun run() {
             controller.tick(now(), storageOk = filesDir.usableSpace > MIN_FREE_BYTES)
+            val playing = getSystemService(AudioManager::class.java).activePlaybackConfigurations.isNotEmpty()
+            writer.observeMedia(playing) // FR-024, polled: Passive never takes audio focus (FR-025)
             // While recording, keep the CPU awake on a renewed lease rather than an open-ended
             // hold, so a crash can't pin it awake forever.
             if (controller.state.mode != Mode.OFF) wakeLock.acquire(WAKE_LEASE_MS)
@@ -141,6 +153,13 @@ class CaptureService : Service(), EffectSink {
                 agent.post { controller.probeResult(p.answered, p.viaVpn, at) }
             }
             agent.postDelayed(this, PROBE_MS)
+        }
+    }
+
+    private val syncLoop = object : Runnable {
+        override fun run() {
+            net.execute { sync.runOnce { id, reason -> agent.post { alert("Segment $id kept on the phone: $reason") } } }
+            agent.postDelayed(this, SYNC_MS)
         }
     }
 
@@ -160,7 +179,7 @@ class CaptureService : Service(), EffectSink {
             // not called, because we are inside the controller's effect loop.
             is Effect.StartCapture -> if (!startCapture()) agent.post { controller.select(Mode.OFF, now()) }
             Effect.StopCapture -> stopCapture()
-            Effect.SealSegment -> {} // plan 4: the segment writer
+            Effect.SealSegment -> writer.seal() // always after StopCapture, so the capture thread is gone
             Effect.RevokeIdentity, Effect.PromptDeclare -> {} // plan 5: device watch
             is Effect.Announce -> alert(effect.cause.message)
             is Effect.Refused -> alert(effect.message)
@@ -178,17 +197,26 @@ class CaptureService : Service(), EffectSink {
 
     /** Open the mic and start the capture thread. False if the mic could not be opened. */
     private fun startCapture(): Boolean {
-        val t = FrameTee { framesWritten.incrementAndGet() } // plan 4 replaces this with the Opus segment writer
+        val state = controller.state
+        try {
+            writer.open(state.mic, state.mode, declared = false)
+        } catch (e: Exception) {
+            alert("Can't record: this phone has no usable Opus encoder (${e.javaClass.simpleName}). Recording is Off.")
+            return false
+        }
+        val t = FrameTee(writer::write)
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val record = try {
             AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, FRAME_SAMPLES * 2 * 10))
         } catch (e: SecurityException) {
+            writer.seal()
             alert("Can't record: the microphone permission is missing. Recording is Off.")
             return false
         }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
             record.release()
+            writer.seal()
             alert("Can't record: the microphone is unavailable. Recording is Off.")
             return false
         }
