@@ -43,7 +43,10 @@ because the LAN is reachable over WireGuard from anywhere (`wearable-adr-010`).
 
 Data lives under one root outside the vault (FR-008): `audio/YYYY/MM/DD/<id>.opus` and `.json`,
 `transcripts/YYYY/MM/DD/<id>.md`, `errors/`, `liveness/`. Transcripts are Markdown with provenance frontmatter,
-meant for **their own** Loom index (`marlin-adr-067`). Nothing is written to any inbox (FR-007).
+meant for **their own** index, separate from the vault's. Nothing is written to any inbox (FR-007).
+
+⚠️ **Never expose voice transcripts to a hosted model**, including as an MCP server in a Claude Code session: that
+sends them to a third party, which FR-015 forbids. Only local consumers may index or read them.
 
 Robustness: stalled uploads time out after 60 s; temp files left by a crash are swept at startup; a segment that
 crashes the process is recorded under `errors/` on the next start rather than retried forever; directories are
