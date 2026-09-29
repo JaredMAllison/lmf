@@ -3,7 +3,6 @@ package lmf.voice.core
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 
 class FrameTeeTest {
@@ -42,7 +41,18 @@ class FrameTeeTest {
         repeat(3) { tee.push(frame(it)) }
         tee.close()
         assertNull(sub.poll())
-        assertFailsWith<IllegalStateException> { tee.push(frame(9)) }
+    }
+
+    @Test fun `a frame that races close is dropped, not thrown`() {
+        // Review finding: Off closes the tee from another thread while the capture loop still
+        // holds one more frame. Throwing there would kill the capture service.
+        var written = 0
+        val tee = FrameTee { written++ }
+        val sub = tee.subscribe(capacity = 8)
+        tee.close()
+        tee.push(frame(9))
+        assertEquals(0, written)
+        assertNull(sub.poll())
     }
 
     @Test fun `unsubscribing stops delivery`() {

@@ -29,9 +29,12 @@ class FrameTee(private val writer: (ShortArray) -> Unit) {
     /**
      * Copy for the subscribers first, then hand the original to the writer, so a writer that
      * reuses its buffer can't change what the live feed shows.
+     *
+     * After [close], frames are dropped silently: Off closes the tee from another thread while
+     * the capture loop may still hold one more frame, and throwing there would kill capture.
      */
     fun push(frame: ShortArray) {
-        check(!closed) { "push after close" }
+        if (closed) return
         val copy = if (subscribers.isEmpty()) null else frame.copyOf()
         writer(frame)
         if (copy != null) for (sub in subscribers) sub.offer(copy)
