@@ -160,4 +160,17 @@ class ModeMachineTest {
         assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.DISABLED)), t.effects)
         assertEquals("Can't switch to active: that mode is not enabled for this instance.", (t.effects[0] as Effect.Refused).message)
     }
+
+    @Test fun `a mic already plugged in at boot is known, so unplugging it still stops capture`() {
+        // Review finding: FR-018 must hold for a device that was attached before the app started.
+        val booted = ModeMachine.boot(0, externalAttached = true)
+        assertEquals(MicType.UNKNOWN, booted.mic)
+        val passive = run(booted, Input.Toggle(1), c = home).state
+        val t = run(passive, Input.Detached(2), c = home)
+        assertEquals(
+            listOf(Effect.StopCapture, Effect.SealSegment, Effect.RevokeIdentity, Effect.Announce(OffCause.MIC_DETACHED)),
+            t.effects,
+        )
+        assertEquals(Mode.OFF, t.state.mode)
+    }
 }

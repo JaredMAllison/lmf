@@ -51,8 +51,19 @@ data class Transition(val state: ModeState, val effects: List<Effect>)
 object ModeMachine {
     private val NONE = emptyList<Effect>()
 
-    /** After any restart the mode is Off until the operator sets it (FR-012). */
-    fun boot(atMs: Long) = ModeState(Mode.OFF, SetBy.BOOT, OffCause.BOOT, MicType.OPEN, false, atMs)
+    /**
+     * After any restart the mode is Off until the operator sets it (FR-012). The platform must
+     * say whether an external input is already attached: one plugged in before start is
+     * undeclared, and its later removal must still trigger FR-018.
+     */
+    fun boot(atMs: Long, externalAttached: Boolean = false) = ModeState(
+        mode = Mode.OFF,
+        setBy = SetBy.BOOT,
+        cause = OffCause.BOOT,
+        mic = if (externalAttached) MicType.UNKNOWN else MicType.OPEN,
+        externalAttached = externalAttached,
+        atMs = atMs,
+    )
 
     /**
      * Apply [input], then re-check the guard. Every step ends with that check, so no input can

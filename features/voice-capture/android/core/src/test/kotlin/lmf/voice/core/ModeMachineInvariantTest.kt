@@ -71,6 +71,7 @@ class ModeMachineInvariantTest {
                 }
             }
             walk(ModeMachine.boot(0), false, 0)
+            walk(ModeMachine.boot(0, externalAttached = true), false, 0)
         }
     }
 
@@ -78,7 +79,7 @@ class ModeMachineInvariantTest {
         val rnd = Random(20260929)
         repeat(20_000) {
             val cfg = configs.random(rnd)
-            var s = ModeMachine.boot(0)
+            var s = ModeMachine.boot(0, externalAttached = rnd.nextBoolean())
             var cap = false
             for (step in 1..30) {
                 val r = check(s, inputs(step.toLong()).random(rnd), conditions.random(rnd), cfg, cap)
