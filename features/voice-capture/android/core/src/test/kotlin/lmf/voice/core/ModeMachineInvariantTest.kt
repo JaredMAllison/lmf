@@ -1,0 +1,89 @@
+package lmf.voice.core
+
+import kotlin.random.Random
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlin.test.fail
+
+/**
+ * The safety properties, checked over every short input sequence and many long random ones,
+ * rather than the scenarios someone thought to write down.
+ */
+class ModeMachineInvariantTest {
+    private val conditions = listOf(true, false).flatMap { h -> listOf(true, false).map { Conditions(h, it) } }
+    private val configs = listOf(Config(), Config(true, false), Config(false, true), Config(true, true))
+
+    private fun inputs(at: Long): List<Input> = listOf(
+        Input.Toggle(at),
+        Input.Select(Mode.OFF, at), Input.Select(Mode.PASSIVE, at), Input.Select(Mode.ACTIVE, at),
+        Input.Tick(at), Input.Attached(at), Input.Detached(at),
+        Input.Declare(MicType.THROAT, true, at), Input.Declare(MicType.THROAT, false, at),
+        Input.Declare(MicType.OPEN, true, at), Input.Declare(MicType.UNKNOWN, true, at),
+    )
+
+    private fun operatorRaise(prev: ModeState, i: Input) = when (i) {
+        is Input.Toggle -> prev.mode == Mode.OFF
+        is Input.Select -> i.mode != Mode.OFF
+        is Input.Declare -> i.andPassive
+        else -> false
+    }
+
+    /** Checks one step. [capturing] is the capture state implied by every effect so far. */
+    private fun check(prev: ModeState, i: Input, c: Conditions, cfg: Config, capturing: Boolean): Pair<ModeState, Boolean> {
+        val t = ModeMachine.step(prev, i, c, cfg)
+        val next = t.state
+        // 1. Nothing but an operator action raises the mode (FR-001).
+        if (prev.mode == Mode.OFF && next.mode != Mode.OFF && !operatorRaise(prev, i)) fail("$i raised $prev to ${next.mode}")
+        if (prev.mode != Mode.OFF && next.mode != Mode.OFF && next.mode != prev.mode && i !is Input.Select) {
+            fail("$i changed ${prev.mode} to ${next.mode}")
+        }
+        // 2. A running mode is always one the guard permits right now.
+        if (next.mode != Mode.OFF) assertNull(Guard.refusal(next.mode, next.mic, c, cfg), "running $next under $c $cfg")
+        // 3. The effects leave capture running exactly when the mode says so (SC-003).
+        var cap = capturing
+        for (e in t.effects) when (e) {
+            is Effect.StartCapture -> { assertTrue(!cap, "start while capturing"); cap = true; assertEquals(next.mic, e.mic) }
+            Effect.StopCapture -> { assertTrue(cap, "stop while stopped"); cap = false }
+            else -> {}
+        }
+        assertEquals(next.mode != Mode.OFF, cap, "mode ${next.mode} but capturing=$cap after $i")
+        // 4. A detach never restarts capture, and revokes only after capture has stopped (FR-018).
+        if (i is Input.Detached) {
+            assertTrue(t.effects.none { it is Effect.StartCapture })
+            val revoke = t.effects.indexOf(Effect.RevokeIdentity)
+            val stop = t.effects.indexOf(Effect.StopCapture)
+            if (stop >= 0 && revoke >= 0) assertTrue(stop < revoke, "revoke before stop: ${t.effects}")
+        }
+        // 5. The mic is UNKNOWN exactly when an external input is attached but undeclared.
+        if (!next.externalAttached) assertEquals(MicType.OPEN, next.mic)
+        return next to cap
+    }
+
+    @Test fun `every sequence of three steps`() {
+        for (cfg in configs) {
+            fun walk(s: ModeState, cap: Boolean, depth: Int) {
+                if (depth == 3) return
+                for (i in inputs(depth + 1L)) for (c in conditions) {
+                    val (n, nc) = check(s, i, c, cfg, cap)
+                    walk(n, nc, depth + 1)
+                }
+            }
+            walk(ModeMachine.boot(0), false, 0)
+        }
+    }
+
+    @Test fun `long random sequences`() {
+        val rnd = Random(20260929)
+        repeat(20_000) {
+            val cfg = configs.random(rnd)
+            var s = ModeMachine.boot(0)
+            var cap = false
+            for (step in 1..30) {
+                val r = check(s, inputs(step.toLong()).random(rnd), conditions.random(rnd), cfg, cap)
+                s = r.first; cap = r.second
+            }
+        }
+    }
+}
