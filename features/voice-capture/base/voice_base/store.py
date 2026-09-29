@@ -1,0 +1,143 @@
+"""Files on the base: audio, metadata, transcripts, errors and liveness, under one data root.
+
+Audio stays outside the vault (FR-008, wearable-adr-002 §3). Every write is atomic: a temp file
+in the same directory, fsync, then rename, so no reader ever sees a partial file.
+"""
+import hashlib
+import json
+import os
+import tempfile
+from pathlib import Path
+
+from .segments import InvalidSegment, check_id, day_dir, parse_meta
+
+CHUNK = 64 * 1024
+
+
+class Conflict(Exception):
+    """The segment already exists with different content. Nothing was changed."""
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(CHUNK), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class SegmentStore:
+    def __init__(self, root: Path):
+        self.root = Path(root)
+
+    def audio_path(self, sid: str) -> Path:
+        return self.root / "audio" / day_dir(sid) / f"{sid}.opus"
+
+    def meta_path(self, sid: str) -> Path:
+        return self.root / "audio" / day_dir(sid) / f"{sid}.json"
+
+    def transcript_path(self, sid: str) -> Path:
+        return self.root / "transcripts" / day_dir(sid) / f"{sid}.md"
+
+    def error_path(self, sid: str) -> Path:
+        return self.root / "errors" / f"{sid}.json"
+
+    def put_audio(self, sid: str, stream, length: int, sha256: str) -> str:
+        """Store audio read from stream. Returns 'created' or 'same'. Raises Conflict or InvalidSegment."""
+        check_id(sid)
+        path = self.audio_path(sid)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
+        try:
+            h, remaining = hashlib.sha256(), length
+            with os.fdopen(fd, "wb") as f:
+                while remaining > 0:
+                    chunk = stream.read(min(CHUNK, remaining))
+                    if not chunk:
+                        raise InvalidSegment("upload ended early")
+                    h.update(chunk)
+                    f.write(chunk)
+                    remaining -= len(chunk)
+                f.flush()
+                os.fsync(f.fileno())
+            if h.hexdigest() != sha256:
+                raise InvalidSegment("audio does not match its sha256")
+            if path.exists():
+                if _sha256_file(path) == sha256:
+                    return "same"
+                raise Conflict(f"{sid}: different audio already stored")
+            os.replace(tmp, path)
+            return "created"
+        finally:
+            Path(tmp).unlink(missing_ok=True)
+
+    def put_meta(self, sid: str, raw: bytes) -> str:
+        """Validate and store metadata. Returns 'created' or 'same'. Raises Conflict or InvalidSegment."""
+        try:
+            doc = json.loads(raw)
+        except (ValueError, UnicodeDecodeError) as e:
+            raise InvalidSegment("metadata is not valid JSON") from e
+        meta = parse_meta(doc)
+        if meta.id != check_id(sid):
+            raise InvalidSegment("metadata id does not match the URL")
+        canonical = json.dumps(doc, sort_keys=True).encode()
+        path = self.meta_path(sid)
+        if path.exists():
+            if path.read_bytes() == canonical:
+                return "same"
+            raise Conflict(f"{sid}: different metadata already stored")
+        _atomic_write(path, canonical)
+        return "created"
+
+    def meta(self, sid: str):
+        return parse_meta(json.loads(self.meta_path(sid).read_bytes()))
+
+    def received(self, sid: str) -> bool:
+        """True only when audio and metadata are both stored and the audio matches the metadata's
+        hash. This is the receipt the phone waits for before deleting its copy (FR-006)."""
+        a, m = self.audio_path(sid), self.meta_path(sid)
+        return a.exists() and m.exists() and _sha256_file(a) == self.meta(sid).sha256
+
+    def pending(self):
+        """Received segments with no transcript and no recorded error, oldest recording first."""
+        out = []
+        for m in sorted((self.root / "audio").glob("*/*/*/*.json")):
+            sid = m.stem
+            if self.transcript_path(sid).exists() or self.error_path(sid).exists():
+                continue
+            if self.received(sid):
+                out.append(self.meta(sid))
+        return sorted(out, key=lambda meta: (meta.start_ms, meta.id))
+
+    def write_transcript(self, sid: str, text: str) -> None:
+        _atomic_write(self.transcript_path(sid), text.encode())
+
+    def write_error(self, sid: str, message: str) -> None:
+        _atomic_write(self.error_path(sid), json.dumps({"id": sid, "error": message}).encode())
+
+    def record_liveness(self, received_ms: int, agent: str, mode: str) -> None:
+        """Append one signal. Appends of one short line are atomic enough for a single writer."""
+        path = self.root / "liveness" / "liveness.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as f:
+            f.write(json.dumps({"received_ms": received_ms, "agent": agent, "mode": mode}) + "\n")
+
+    def liveness_times(self):
+        path = self.root / "liveness" / "liveness.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(line)["received_ms"] for line in path.read_text().splitlines() if line.strip()]
