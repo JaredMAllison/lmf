@@ -40,9 +40,10 @@ object SegmentIds {
  * Spans during which another app was playing audio (FR-024), from periodic observations.
  * Passive never takes audio focus (FR-025), so this polls instead of listening for focus loss.
  */
-class MediaSpans {
+class MediaSpans(playingAtStart: Boolean = false) {
     private val spans = mutableListOf<Pair<Long, Long>>()
-    private var openSince: Long? = null
+    // Media already playing when a segment opens (e.g. across a roll) is labelled from offset 0.
+    private var openSince: Long? = if (playingAtStart) 0L else null
 
     fun observe(offsetMs: Long, playing: Boolean) {
         val open = openSince
@@ -50,10 +51,35 @@ class MediaSpans {
         if (!playing && open != null) { spans += open to offsetMs; openSince = null }
     }
 
-    /** Close any open span at the segment's end and return them all. */
+    /**
+     * Close any open span at the segment's end and return them all, clamped to [0, endOffsetMs].
+     * Offsets come from the monotonic clock but the end from the sample count, which lags it by
+     * the recorder's start latency; unclamped, a span could end before it starts, and the base
+     * refuses the whole segment for that.
+     */
     fun finish(endOffsetMs: Long): List<Pair<Long, Long>> {
         openSince?.let { spans += it to endOffsetMs; openSince = null }
-        return spans.toList()
+        return spans.map { (s, e) ->
+            val end = e.coerceIn(0, endOffsetMs)
+            s.coerceIn(0, end) to end
+        }
+    }
+}
+
+/** Files a crash can leave in the segment folder, which can never sync. */
+object Orphans {
+    /**
+     * From the folder's file names, the ones that are crash leftovers: an unfinished `.opus.part`,
+     * a half-written `.json.tmp`, or `.opus` audio with no metadata. The segment being written
+     * right now ([openId]) is never one of them.
+     */
+    fun find(names: List<String>, openId: String?): List<String> {
+        val set = names.toSet()
+        return names.filter { n ->
+            val id = n.substringBefore('.')
+            id != openId && (n.endsWith(".opus.part") || n.endsWith(".json.tmp") ||
+                (n.endsWith(".opus") && "$id.json" !in set))
+        }.sorted()
     }
 }
 

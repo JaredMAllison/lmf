@@ -44,4 +44,27 @@ class SegmentTest {
         assertTrue(SyncRules.decide(409, null, null) is SyncDecision.Quarantine)
         assertTrue(SyncRules.decide(201, 400, null) is SyncDecision.Quarantine)
     }
+
+    @Test fun `a span that opened after the audio ended is clamped, never inverted`() {
+        // Review finding: span offsets use the monotonic clock, the end uses the sample count,
+        // which lags by the recorder's start latency. An inverted span makes the base refuse the segment.
+        val m = MediaSpans()
+        m.observe(299_800, true)
+        assertEquals(listOf(299_500L to 299_500L), m.finish(299_500))
+        val n = MediaSpans()
+        n.observe(100, true); n.observe(301_000, false)
+        assertEquals(listOf(100L to 300_000L), n.finish(300_000))
+    }
+
+    @Test fun `media already playing carries into the next segment`() {
+        val m = MediaSpans(playingAtStart = true)
+        assertEquals(listOf(0L to 1_000L), m.finish(1_000))
+    }
+
+    @Test fun `crash leftovers are found, but never the segment being written`() {
+        // Review finding: "Start agent" while recording moved the live .part into orphans/.
+        val names = listOf("A.opus.part", "B.opus", "B.json", "C.opus", "D.json.tmp", "E.opus.part", "quarantine")
+        assertEquals(listOf("C.opus", "D.json.tmp", "E.opus.part"), Orphans.find(names, openId = "A"))
+        assertEquals(listOf("A.opus.part", "C.opus", "D.json.tmp", "E.opus.part"), Orphans.find(names, openId = null))
+    }
 }
