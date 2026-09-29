@@ -48,3 +48,18 @@ class Worker(unittest.TestCase):
         put(self.store, junk)
         self.assertEqual(run_once(self.store, FakeTranscriber(), lambda: 0), 0)
         self.assertTrue(self.store.error_path(SID).exists())
+
+    def test_a_segment_that_killed_the_process_becomes_an_error_on_restart(self):
+        # Review finding: an OOM or native crash never reaches `except`, and the segment would
+        # go first again after every restart.
+        put(self.store, opus_bytes())
+        self.store.begin_attempt(SID)  # the process died here
+        recovered = self.store.recover_attempts()  # the next start
+        self.assertEqual(recovered, [SID])
+        self.assertIn("process ended", self.store.error_path(SID).read_text())
+        self.assertEqual(self.store.pending(), [])
+
+    def test_a_finished_attempt_leaves_no_marker(self):
+        put(self.store, opus_bytes())
+        run_once(self.store, FakeTranscriber(), lambda: 0)
+        self.assertEqual(self.store.recover_attempts(), [])

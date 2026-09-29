@@ -129,6 +129,27 @@ class SegmentStore:
     def write_error(self, sid: str, message: str) -> None:
         _atomic_write(self.error_path(sid), json.dumps({"id": sid, "error": message}).encode())
 
+    def attempt_path(self, sid: str) -> Path:
+        return self.root / "errors" / f"{sid}.attempt"
+
+    def begin_attempt(self, sid: str) -> None:
+        """Mark a segment as being transcribed. If the process dies before end_attempt, the next
+        start turns the marker into an error record instead of crashing on it again."""
+        _atomic_write(self.attempt_path(sid), b"")
+
+    def end_attempt(self, sid: str) -> None:
+        self.attempt_path(sid).unlink(missing_ok=True)
+
+    def recover_attempts(self):
+        """Run at startup: every leftover marker becomes an error record. Returns their ids."""
+        found = []
+        for marker in sorted((self.root / "errors").glob("*.attempt")):
+            sid = marker.stem
+            self.write_error(sid, "the process ended while transcribing this segment (crash or out of memory)")
+            marker.unlink()
+            found.append(sid)
+        return found
+
     def record_liveness(self, received_ms: int, agent: str, mode: str) -> None:
         """Append one signal. If a crash left a torn last line, start a fresh line first, so the
         torn one can't swallow this one."""

@@ -38,6 +38,7 @@ def run_once(store, transcriber, now_ms) -> int:
     """
     done = 0
     for meta in store.pending():
+        store.begin_attempt(meta.id)
         try:
             pcm = decode_16k_mono(store.audio_path(meta.id))
             lines, speech = transcriber.transcribe(pcm)
@@ -47,4 +48,5 @@ def run_once(store, transcriber, now_ms) -> int:
             done += 1
         except Exception as e:  # recorded, not swallowed: see store.error_path
             store.write_error(meta.id, f"{type(e).__name__}: {e}")
+        store.end_attempt(meta.id)
     return done

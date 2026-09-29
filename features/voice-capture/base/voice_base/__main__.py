@@ -20,6 +20,8 @@ from .worker import WhisperTranscriber, run_once
 
 def main() -> int:
     store = SegmentStore(Path(os.environ["VOICE_BASE_DATA"]))
+    for sid in store.recover_attempts():
+        print(f"voice-base: {sid} crashed the last run; recorded as an error", flush=True)
     token = Path(os.environ["VOICE_BASE_TOKEN_FILE"]).read_text().strip()
     server = make_server(store, token, port=int(os.environ.get("VOICE_BASE_PORT", "7840")))
     transcriber = WhisperTranscriber(os.environ.get("VOICE_BASE_MODEL", "small"))
