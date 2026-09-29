@@ -24,10 +24,12 @@ class HomeTrackerTest {
         assertTrue(t.atHome(90_000))
     }
 
-    @Test fun `a clock that runs backwards reads as away`() {
-        // Conservative: when in doubt, the open mic is not allowed.
+    @Test fun `a probe that lands after the tick read the clock still counts as home`() {
+        // Review finding: the tick reads the clock, then the probe thread records a newer answer
+        // before atHome runs. A monotonic clock can't run backwards, so this is the only way
+        // "now" is behind the last answer, and it means the base is answering.
         val t = HomeTracker()
-        t.baseAnswered(100_000)
-        assertFalse(t.atHome(99_999))
+        t.baseAnswered(103_000)
+        assertTrue(t.atHome(100_000))
     }
 }
