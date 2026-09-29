@@ -5,4 +5,4 @@ dependencyResolutionManagement {
     repositories { mavenCentral(); google() }
 }
 rootProject.name = "lmf-voice-capture"
-include(":core", ":app")
+include(":core", ":app", ":toggle")

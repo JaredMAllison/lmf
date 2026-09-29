@@ -26,20 +26,16 @@
             </intent-filter>
         </activity>
 
-        <!-- One action to toggle Off <-> Passive (FR-002). Bind the Samsung side key's double press to this. -->
+        <!-- One action to toggle Off <-> Passive (FR-002). Launched by the companion app "Voice toggle",
+             which the Samsung side key can open. Exported so the companion can reach it; this also
+             means any installed app could. Known item for review. -->
         <activity
             android:name=".ToggleActivity"
             android:exported="true"
-            android:label="Voice toggle"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:taskAffinity=""
-            android:theme="@android:style/Theme.Translucent.NoTitleBar">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".CaptureService"
