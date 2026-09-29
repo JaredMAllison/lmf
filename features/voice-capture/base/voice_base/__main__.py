@@ -20,6 +20,7 @@ from .worker import WhisperTranscriber, WorkerStatus, worker_pass
 
 def main() -> int:
     store = SegmentStore(Path(os.environ["VOICE_BASE_DATA"]))
+    store.sweep_temp()
     for sid in store.recover_attempts():
         print(f"voice-base: {sid} crashed the last run; recorded as an error", flush=True)
     token = Path(os.environ["VOICE_BASE_TOKEN_FILE"]).read_text().strip()

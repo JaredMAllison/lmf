@@ -60,3 +60,10 @@ class Store(unittest.TestCase):
             f.write('{"received_ms": 12')
         self.store.record_liveness(2_000, "a16", "passive")
         self.assertEqual(self.store.liveness_times(), [1_000, 2_000])
+
+    def test_startup_sweep_removes_temp_files_left_by_a_crash(self):
+        stray = self.store.audio_path(SID).parent / ".tmp-abc123"
+        stray.parent.mkdir(parents=True)
+        stray.write_bytes(b"half an upload")
+        self.assertEqual(self.store.sweep_temp(), 1)
+        self.assertFalse(stray.exists())

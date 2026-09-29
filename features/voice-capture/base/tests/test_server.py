@@ -1,5 +1,7 @@
 import hashlib
 import json
+import socket
+import time
 import tempfile
 import threading
 import unittest
@@ -21,7 +23,7 @@ class Server(unittest.TestCase):
         self.clock = [1_000_000]
         self.status = WorkerStatus()
         self.server = make_server(SegmentStore(Path(self.tmp.name)), TOKEN, host="127.0.0.1", port=0,
-                                  clock=lambda: self.clock[0], status=self.status)
+                                  clock=lambda: self.clock[0], status=self.status, timeout=1)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -100,3 +102,22 @@ class Server(unittest.TestCase):
         code, body = self.call("GET", "/status")
         self.assertEqual((code, body["worker"]["last_error"], body["worker"]["last_ok_ms"]), (200, "PermissionError: disk full", None))
         self.assertEqual(self.call("GET", "/status", token=None)[0], 401)
+
+    def test_a_stalled_upload_is_dropped_and_leaves_no_temp_file(self):
+        # Review finding: a phone that walks out of range never closes the socket.
+        sock = socket.create_connection(("127.0.0.1", self.server.server_address[1]))
+        sock.sendall((f"PUT /segments/{SID}/audio HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {TOKEN}\r\n"
+                      f"X-Sha256: {'0' * 64}\r\nContent-Length: 1000\r\n\r\nabc").encode())
+        sock.settimeout(5)
+        started = time.monotonic()
+        try:
+            while sock.recv(4096):
+                pass
+        except (ConnectionResetError, socket.timeout):
+            pass
+        finally:
+            sock.close()
+        self.assertLess(time.monotonic() - started, 4)
+        time.sleep(0.2)
+        leftovers = list(Path(self.tmp.name).rglob(".tmp-*"))
+        self.assertEqual(leftovers, [])

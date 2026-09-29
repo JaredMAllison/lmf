@@ -31,11 +31,15 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def make_handler(store, token: str, clock=now_ms, status=None):
+def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 60):
     expected = f"Bearer {token}".encode()
+    handler_timeout = timeout
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "voice-base"
+        # A phone that walks out of range mid-upload never closes its socket. Without a timeout
+        # the read blocks forever, holding a thread and a partial temp file.
+        timeout = handler_timeout
 
         def log_message(self, fmt, *args):  # no request bodies or tokens in logs
             pass
@@ -139,7 +143,8 @@ def make_handler(store, token: str, clock=now_ms, status=None):
     return Handler
 
 
-def make_server(store, token: str, host: str = "0.0.0.0", port: int = 7840, clock=now_ms, status=None):
+def make_server(store, token: str, host: str = "0.0.0.0", port: int = 7840, clock=now_ms, status=None,
+                timeout: float = 60):
     if not token or len(token) < 32:
         raise ValueError("refusing to start: the token must be at least 32 characters")
-    return ThreadingHTTPServer((host, port), make_handler(store, token, clock, status))
+    return ThreadingHTTPServer((host, port), make_handler(store, token, clock, status, timeout))

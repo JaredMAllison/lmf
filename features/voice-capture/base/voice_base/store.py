@@ -129,6 +129,13 @@ class SegmentStore:
     def write_error(self, sid: str, message: str) -> None:
         _atomic_write(self.error_path(sid), json.dumps({"id": sid, "error": message}).encode())
 
+    def sweep_temp(self) -> int:
+        """Run at startup: remove temp files a crash left behind. Returns how many."""
+        stray = list(self.root.rglob(".tmp-*"))
+        for path in stray:
+            path.unlink(missing_ok=True)
+        return len(stray)
+
     def attempt_path(self, sid: str) -> Path:
         return self.root / "errors" / f"{sid}.attempt"
 
