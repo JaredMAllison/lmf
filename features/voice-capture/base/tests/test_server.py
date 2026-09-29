@@ -9,6 +9,7 @@ from pathlib import Path
 
 from voice_base.server import make_server
 from voice_base.store import SegmentStore
+from voice_base.worker import WorkerStatus
 from tests.helpers import SID, meta_for, opus_bytes
 
 TOKEN = "t" * 40
@@ -18,7 +19,9 @@ class Server(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.clock = [1_000_000]
-        self.server = make_server(SegmentStore(Path(self.tmp.name)), TOKEN, host="127.0.0.1", port=0, clock=lambda: self.clock[0])
+        self.status = WorkerStatus()
+        self.server = make_server(SegmentStore(Path(self.tmp.name)), TOKEN, host="127.0.0.1", port=0,
+                                  clock=lambda: self.clock[0], status=self.status)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
@@ -89,3 +92,11 @@ class Server(unittest.TestCase):
     def test_a_short_token_refuses_to_start(self):
         with self.assertRaises(ValueError):
             make_server(SegmentStore(Path(self.tmp.name)), "short", host="127.0.0.1", port=0)
+
+    def test_status_shows_a_stalled_worker_but_health_stays_ok(self):
+        # /health is the phone's home probe, so a worker fault must not fail it; /status tells the truth.
+        self.status.last_error = "PermissionError: disk full"
+        self.assertEqual(self.call("GET", "/health", token=None), (200, {"status": "ok"}))
+        code, body = self.call("GET", "/status")
+        self.assertEqual((code, body["worker"]["last_error"], body["worker"]["last_ok_ms"]), (200, "PermissionError: disk full", None))
+        self.assertEqual(self.call("GET", "/status", token=None)[0], 401)

@@ -6,6 +6,7 @@
     GET  /segments/<id>            {"id", "received"}; the receipt the phone deletes on (FR-006)
     POST /liveness                 {"agent", "mode"}; recorded with the base's own clock
     GET  /liveness/gaps?since_ms=&threshold_ms=   gaps up to now, including a current lapse
+    GET  /status                   the transcription worker's last good pass and last error
 
 Everything except /health needs "Authorization: Bearer <token>". The LAN is reachable over
 WireGuard from anywhere (wearable-adr-010), so network position is not authentication.
@@ -30,7 +31,7 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def make_handler(store, token: str, clock=now_ms):
+def make_handler(store, token: str, clock=now_ms, status=None):
     expected = f"Bearer {token}".encode()
 
     class Handler(BaseHTTPRequestHandler):
@@ -77,6 +78,9 @@ def make_handler(store, token: str, clock=now_ms):
                     return self._send(200, {"id": m.group(1), "received": store.received(m.group(1))})
                 except InvalidSegment as e:
                     return self._send(400, {"error": str(e)})
+            if url.path == "/status":
+                worker = {"last_ok_ms": status.last_ok_ms, "last_error": status.last_error} if status else None
+                return self._send(200, {"worker": worker})
             if url.path == "/liveness/gaps":
                 q = parse_qs(url.query)
                 try:
@@ -135,7 +139,7 @@ def make_handler(store, token: str, clock=now_ms):
     return Handler
 
 
-def make_server(store, token: str, host: str = "0.0.0.0", port: int = 7840, clock=now_ms):
+def make_server(store, token: str, host: str = "0.0.0.0", port: int = 7840, clock=now_ms, status=None):
     if not token or len(token) < 32:
         raise ValueError("refusing to start: the token must be at least 32 characters")
-    return ThreadingHTTPServer((host, port), make_handler(store, token, clock))
+    return ThreadingHTTPServer((host, port), make_handler(store, token, clock, status))

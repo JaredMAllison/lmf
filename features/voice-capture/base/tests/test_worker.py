@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from voice_base.store import SegmentStore
-from voice_base.worker import run_once
+from voice_base.worker import WorkerStatus, run_once, worker_pass
 from tests.helpers import SID, FakeTranscriber, opus_bytes, put
 
 
@@ -63,3 +63,25 @@ class Worker(unittest.TestCase):
         put(self.store, opus_bytes())
         run_once(self.store, FakeTranscriber(), lambda: 0)
         self.assertEqual(self.store.recover_attempts(), [])
+
+
+class BrokenStore(SegmentStore):
+    def pending(self):
+        raise PermissionError("errors/ is not writable")
+
+
+class WorkerLoop(unittest.TestCase):
+    def test_a_failing_pass_is_recorded_and_the_loop_survives(self):
+        # Review finding: an exception escaping the loop ended the thread while /health said ok.
+        with tempfile.TemporaryDirectory() as d:
+            status = WorkerStatus()
+            worker_pass(BrokenStore(Path(d)), FakeTranscriber(), lambda: 5_000, status)  # must not raise
+            self.assertIn("PermissionError", status.last_error)
+            self.assertIsNone(status.last_ok_ms)
+
+    def test_a_good_pass_records_when_it_finished(self):
+        with tempfile.TemporaryDirectory() as d:
+            status = WorkerStatus()
+            worker_pass(SegmentStore(Path(d)), FakeTranscriber(), lambda: 7_000, status)
+            self.assertEqual(status.last_ok_ms, 7_000)
+            self.assertIsNone(status.last_error)

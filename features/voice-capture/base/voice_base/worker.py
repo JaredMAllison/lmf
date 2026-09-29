@@ -1,7 +1,8 @@
 """Turns received audio into transcript entries, oldest first. The model sits behind a small
 interface so the pipeline is testable without loading one."""
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Protocol
+from typing import Optional, Protocol
 
 from .audio import decode_16k_mono
 from .transcripts import render, skipped_spans
@@ -50,3 +51,20 @@ def run_once(store, transcriber, now_ms) -> int:
             store.write_error(meta.id, f"{type(e).__name__}: {e}")
         store.end_attempt(meta.id)
     return done
+
+
+@dataclass
+class WorkerStatus:
+    """What the transcription thread last did, for GET /status."""
+    last_ok_ms: Optional[int] = None
+    last_error: Optional[str] = None
+
+
+def worker_pass(store, transcriber, now_ms, status: WorkerStatus) -> None:
+    """One pass of the loop. Never raises: anything that escapes run_once is recorded in status,
+    so the thread keeps running and the failure is visible instead of silent."""
+    try:
+        run_once(store, transcriber, now_ms)
+        status.last_ok_ms, status.last_error = now_ms(), None
+    except Exception as e:
+        status.last_error = f"{type(e).__name__}: {e}"
