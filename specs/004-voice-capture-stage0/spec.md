@@ -3,7 +3,7 @@
 **Feature Branch**: `004-voice-capture-stage0`
 **Created**: 2026-09-21
 **Revised**: 2026-09-22 — scope expanded; see `## Revision history`
-**Status**: Draft — plan 1 (pure core) implemented
+**Status**: Draft — plans 1 (pure core) and 2 (base) implemented
 
 **Input (2026-09-21)**: Operator description: "Stage 0 on the A16: two modes, active and passive, and off. Active has a listener and can execute commands. Passive just logs. Easy toggle, ideally bound to a button on the phone edge. Passive with an open mic only works on my home network; passive can work away from home with the throat mic, as long as I can toggle it off if somebody starts to talk to me. We will get consent before wearing it around the house."
 
