@@ -44,6 +44,7 @@ class CaptureService : Service(), EffectSink {
         const val ACTION_STOP = "lmf.voice.STOP"
         private const val NOTE_ONGOING = 1
         private const val NOTE_ALERT = 2
+        private const val NOTE_KEPT = 3 // its own slot, so other alerts can't overwrite it
         private const val TICK_MS = 5_000L
         private const val PROBE_MS = 10_000L
         private const val LIVENESS_MS = 60_000L
@@ -64,7 +65,11 @@ class CaptureService : Service(), EffectSink {
 
     private lateinit var thread: HandlerThread
     private lateinit var agent: Handler
-    private val net = Executors.newSingleThreadExecutor()
+    private val net = Executors.newSingleThreadExecutor() // sync: may block for a long time
+    // The home probe and liveness get their own thread, so a slow sync can't make home look stale
+    // and force a false Off.
+    private val probeNet = Executors.newSingleThreadExecutor()
+    private var started = false // main thread only (onStartCommand)
     private lateinit var controller: AgentController
     private lateinit var prefs: Prefs
     private lateinit var client: BaseClient
@@ -81,7 +86,7 @@ class CaptureService : Service(), EffectSink {
         prefs = Prefs(this)
         client = BaseClient(getSystemService(ConnectivityManager::class.java), { prefs.baseUrl }, { prefs.token })
         val segments = File(filesDir, "segments")
-        writer = OpusSegmentWriter(segments)
+        writer = OpusSegmentWriter(segments, onFailure = { msg -> agent.post { captureFailed(msg) } })
         sync = SegmentSync(segments, { prefs.baseUrl }, { prefs.token })
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lmf.voice:capture")
@@ -100,9 +105,13 @@ class CaptureService : Service(), EffectSink {
                 startForeground(NOTE_ONGOING, ongoing("Voice: Off", "Starting."),
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                 agent.post { controller.let { stateChanged(it.state, it.atHome(now())) } }
+                // Pressing Start again while running must only refresh the display: re-running
+                // the orphan sweep would take the live segment, and the loops would double.
+                if (started) return START_NOT_STICKY
+                started = true
                 agent.post {
                     val n = writer.recoverOrphans()
-                    if (n > 0) alert("$n unfinished segment file(s) from an earlier crash were kept aside on the phone.")
+                    if (n > 0) keptAlert("$n unfinished segment file(s) from an earlier crash were kept aside on the phone.")
                 }
                 agent.post(tickLoop)
                 agent.post(probeLoop)
@@ -128,6 +137,7 @@ class CaptureService : Service(), EffectSink {
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
         thread.quitSafely()
         net.shutdownNow()
+        probeNet.shutdownNow()
         super.onDestroy()
     }
 
@@ -147,7 +157,7 @@ class CaptureService : Service(), EffectSink {
 
     private val probeLoop = object : Runnable {
         override fun run() {
-            net.execute {
+            probeNet.execute {
                 val p = client.probe()
                 val at = now()
                 agent.post { controller.probeResult(p.answered, p.viaVpn, at) }
@@ -158,7 +168,7 @@ class CaptureService : Service(), EffectSink {
 
     private val syncLoop = object : Runnable {
         override fun run() {
-            net.execute { sync.runOnce { id, reason -> agent.post { alert("Segment $id kept on the phone: $reason") } } }
+            net.execute { sync.runOnce { id, reason -> agent.post { keptAlert("Segment $id kept on the phone: $reason") } } }
             agent.postDelayed(this, SYNC_MS)
         }
     }
@@ -166,7 +176,7 @@ class CaptureService : Service(), EffectSink {
     private val livenessLoop = object : Runnable {
         override fun run() {
             val mode = controller.state.mode.name.lowercase()
-            net.execute { client.liveness(mode) }
+            probeNet.execute { client.liveness(mode) }
             agent.postDelayed(this, LIVENESS_MS)
         }
     }
@@ -189,8 +199,22 @@ class CaptureService : Service(), EffectSink {
     override fun stateChanged(state: ModeState, atHome: Boolean) {
         current = state
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTE_ONGOING, ongoing(ModeDisplay.title(state), ModeDisplay.detail(state, atHome)))
+        nm.notify(NOTE_ONGOING, ongoing(ModeDisplay.title(state), ModeDisplay.detail(state, atHome) + backlog()))
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
+    }
+
+    /** " · 3 waiting to sync · 1 kept aside", so kept segments stay visible, not just alerted once. */
+    private fun backlog(): String {
+        val dir = File(filesDir, "segments")
+        val waiting = sync.pendingCount()
+        val kept = listOf("quarantine", "orphans").sumOf { File(dir, it).list()?.size ?: 0 }
+        return (if (waiting > 0) " · $waiting waiting to sync" else "") + (if (kept > 0) " · $kept kept aside" else "")
+    }
+
+    /** Capture failed after it started: say so, and go Off so the display matches reality (SC-003). */
+    private fun captureFailed(message: String) {
+        alert(message)
+        if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
     }
 
     // --- Capture --------------------------------------------------------------------------------
@@ -206,12 +230,18 @@ class CaptureService : Service(), EffectSink {
         }
         val t = FrameTee(writer::write)
         val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val record = try {
-            AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, FRAME_SAMPLES * 2 * 10))
-        } catch (e: SecurityException) {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
             writer.seal()
             alert("Can't record: the microphone permission is missing. Recording is Off.")
+            return false
+        }
+        // A 2 s buffer, so a segment roll on the capture thread can't overrun the recorder.
+        val record = try {
+            AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SAMPLE_RATE * 2 * 2))
+        } catch (e: Exception) {
+            writer.seal()
+            alert("Can't record: the microphone could not be opened (${e.javaClass.simpleName}). Recording is Off.")
             return false
         }
         if (record.state != AudioRecord.STATE_INITIALIZED) {
@@ -228,14 +258,29 @@ class CaptureService : Service(), EffectSink {
         tee = t
         wakeLock.acquire(WAKE_LEASE_MS)
         captureThread = Thread({
-            record.startRecording()
-            val frame = ShortArray(FRAME_SAMPLES)
-            while (!Thread.currentThread().isInterrupted) {
-                val n = record.read(frame, 0, FRAME_SAMPLES)
-                if (n > 0) t.push(frame.copyOf(n))
+            // Any failure here reports back and turns recording Off, rather than spinning on
+            // errors or killing the process while the display still says Recording (SC-003).
+            try {
+                record.startRecording()
+                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    agent.post { captureFailed("Recording stopped: the microphone would not start.") }
+                } else {
+                    val frame = ShortArray(FRAME_SAMPLES)
+                    while (!Thread.currentThread().isInterrupted) {
+                        val n = record.read(frame, 0, FRAME_SAMPLES)
+                        if (n < 0) {
+                            agent.post { captureFailed("Recording stopped: the microphone returned an error ($n).") }
+                            break
+                        }
+                        if (n > 0) t.push(frame.copyOf(n))
+                    }
+                }
+            } catch (e: Exception) {
+                agent.post { captureFailed("Recording stopped: ${e.javaClass.simpleName}.") }
+            } finally {
+                try { record.stop() } catch (_: Exception) {}
+                record.release()
             }
-            record.stop()
-            record.release()
         }, "voice-capture").also { it.start() }
         return true
     }
@@ -267,8 +312,10 @@ class CaptureService : Service(), EffectSink {
             .build()
     }
 
-    private fun alert(text: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTE_ALERT,
+    private fun keptAlert(text: String) = alert(text, NOTE_KEPT)
+
+    private fun alert(text: String, id: Int = NOTE_ALERT) {
+        getSystemService(NotificationManager::class.java).notify(id,
             Notification.Builder(this, "alerts")
                 .setSmallIcon(android.R.drawable.ic_dialog_alert)
                 .setContentTitle("Voice")

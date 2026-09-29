@@ -9,6 +9,7 @@ import java.security.MessageDigest
 import kotlin.random.Random
 import lmf.voice.core.MediaSpans
 import lmf.voice.core.MicType
+import lmf.voice.core.Orphans
 import lmf.voice.core.Mode
 import lmf.voice.core.SegmentIds
 import lmf.voice.core.SegmentMeta
@@ -24,7 +25,12 @@ import lmf.voice.core.SegmentPolicy
  * Called from the capture thread (write) and the agent thread (open, seal, observeMedia),
  * so every method is synchronized.
  */
-class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000) {
+class OpusSegmentWriter(
+    private val dir: File,
+    private val bitrate: Int = 24_000,
+    /** Called (on the capture thread) if writing fails; the service turns it into Off with an alert. */
+    private val onFailure: (String) -> Unit = {},
+) {
 
     private class Open(
         val id: String, val startWallMs: Long, val startMonoMs: Long,
@@ -33,10 +39,11 @@ class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000
     ) {
         var track = -1
         var samples = 0L
-        val media = MediaSpans()
+        lateinit var media: MediaSpans
     }
 
     private var open: Open? = null
+    private var lastMediaPlaying = false
 
     /**
      * Run once at startup: a crash leaves `<id>.opus.part` (never finalised) or an `<id>.opus`
@@ -45,16 +52,16 @@ class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000
      */
     @Synchronized
     fun recoverOrphans(): Int {
-        val files = dir.listFiles() ?: return 0
-        val orphans = files.filter { f ->
-            f.name.endsWith(".opus.part") || f.name.endsWith(".json.tmp") ||
-                (f.name.endsWith(".opus") && !File(dir, f.name.removeSuffix(".opus") + ".json").exists())
-        }
+        val names = dir.list()?.toList() ?: return 0
+        val orphans = Orphans.find(names, open?.id) // never the segment being written
         if (orphans.isEmpty()) return 0
         val target = File(dir, "orphans").apply { mkdirs() }
-        orphans.forEach { it.renameTo(File(target, it.name)) }
+        orphans.forEach { File(dir, it).renameTo(File(target, it)) }
         return orphans.size
     }
+
+    /** The id of the segment being written, or null. */
+    val openId: String? @Synchronized get() = open?.id
 
     /** Start a segment. Throws if this phone has no Opus encoder; the caller treats that as "can't record". */
     @Synchronized
@@ -69,26 +76,40 @@ class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000
             setInteger(MediaFormat.KEY_PCM_ENCODING, android.media.AudioFormat.ENCODING_PCM_16BIT)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        codec.start()
-        val muxer = MediaMuxer(part.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        val muxer = try {
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            MediaMuxer(part.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG)
+        } catch (e: Exception) {
+            codec.release() // don't leak the encoder if the file can't be opened
+            throw e
+        }
         open = Open(id, start, SystemClock.elapsedRealtime(), mic, mode, declared, codec, muxer, part)
+            .also { it.media = MediaSpans(playingAtStart = lastMediaPlaying) }
     }
 
     /** One captured frame. Rolls to a new segment every 5 minutes. */
     @Synchronized
     fun write(frame: ShortArray) {
         val o = open ?: return
-        feed(o, frame, endOfStream = false)
-        if (SegmentPolicy.shouldRoll(o.startMonoMs, SystemClock.elapsedRealtime())) {
-            seal()
-            open(o.mic, o.mode, o.declared)
+        try {
+            feed(o, frame, endOfStream = false)
+            if (SegmentPolicy.shouldRoll(o.startMonoMs, SystemClock.elapsedRealtime())) {
+                seal()
+                open(o.mic, o.mode, o.declared)
+            }
+        } catch (e: Exception) {
+            // Never crash the capture thread silently: keep what was written, report, and let the
+            // service go Off so the display can't claim a recording that isn't happening (SC-003).
+            try { seal() } catch (_: Exception) { open = null }
+            onFailure("Recording stopped: writing audio failed (${e.javaClass.simpleName}).")
         }
     }
 
     /** Record whether another app is playing audio right now (FR-024). */
     @Synchronized
     fun observeMedia(playing: Boolean) {
+        lastMediaPlaying = playing
         val o = open ?: return
         o.media.observe(SystemClock.elapsedRealtime() - o.startMonoMs, playing)
     }
@@ -101,9 +122,8 @@ class OpusSegmentWriter(private val dir: File, private val bitrate: Int = 24_000
         try {
             feed(o, ShortArray(0), endOfStream = true)
         } finally {
-            o.codec.stop(); o.codec.release()
-            if (o.track >= 0) o.muxer.stop()
-            o.muxer.release()
+            try { o.codec.stop() } finally { o.codec.release() }
+            try { if (o.track >= 0) o.muxer.stop() } finally { o.muxer.release() }
         }
         if (o.track < 0) { o.part.delete(); return } // nothing was ever encoded
         val audio = File(dir, "${o.id}.opus")

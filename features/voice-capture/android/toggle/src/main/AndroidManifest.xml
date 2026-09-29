@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Granted because both apps are signed with the same key. -->
+    <uses-permission android:name="lmf.voice.permission.TOGGLE" />
+
     <!-- Needed on Android 11+ to see and launch the main app's activity. -->
     <queries>
         <package android:name="lmf.voice.app" />

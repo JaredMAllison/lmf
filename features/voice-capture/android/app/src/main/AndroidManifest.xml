@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Only apps signed with this app's key (the Voice toggle companion) may launch the toggle. -->
+    <permission
+        android:name="lmf.voice.permission.TOGGLE"
+        android:protectionLevel="signature" />
+
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -27,11 +32,12 @@
         </activity>
 
         <!-- One action to toggle Off <-> Passive (FR-002). Launched by the companion app "Voice toggle",
-             which the Samsung side key can open. Exported so the companion can reach it; this also
-             means any installed app could. Known item for review. -->
+             which the Samsung side key can open. Exported for the companion, but guarded by a
+             signature permission, so no other app can toggle recording. -->
         <activity
             android:name=".ToggleActivity"
             android:exported="true"
+            android:permission="lmf.voice.permission.TOGGLE"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:taskAffinity=""
