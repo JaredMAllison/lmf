@@ -18,8 +18,30 @@ class Conflict(Exception):
     """The segment already exists with different content. Nothing was changed."""
 
 
+def _fsync_dir(directory) -> None:
+    """Make renames and new entries in directory durable. A file fsync alone does not."""
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _makedirs_durable(directory: Path) -> None:
+    """mkdir -p, syncing the parent of every level it creates, so a new day's folder survives
+    power loss along with the file inside it."""
+    missing = []
+    d = directory
+    while not d.exists():
+        missing.append(d)
+        d = d.parent
+    for level in reversed(missing):
+        level.mkdir(exist_ok=True)
+        _fsync_dir(level.parent)
+
+
 def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _makedirs_durable(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
         with os.fdopen(fd, "wb") as f:
@@ -27,6 +49,7 @@ def _atomic_write(path: Path, data: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+        _fsync_dir(path.parent)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise
@@ -60,7 +83,7 @@ class SegmentStore:
         """Store audio read from stream. Returns 'created' or 'same'. Raises Conflict or InvalidSegment."""
         check_id(sid)
         path = self.audio_path(sid)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        _makedirs_durable(path.parent)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
         try:
             h, remaining = hashlib.sha256(), length
@@ -81,6 +104,7 @@ class SegmentStore:
                     return "same"
                 raise Conflict(f"{sid}: different audio already stored")
             os.replace(tmp, path)
+            _fsync_dir(path.parent)  # the receipt depends on this rename surviving power loss
             return "created"
         finally:
             Path(tmp).unlink(missing_ok=True)

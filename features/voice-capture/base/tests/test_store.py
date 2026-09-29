@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from voice_base.segments import InvalidSegment
@@ -67,3 +68,14 @@ class Store(unittest.TestCase):
         stray.write_bytes(b"half an upload")
         self.assertEqual(self.store.sweep_temp(), 1)
         self.assertFalse(stray.exists())
+
+    def test_the_receipt_is_durable_directories_are_synced(self):
+        # Review finding: a file fsync without a directory fsync can lose the rename on power loss,
+        # after the phone has already deleted its copy on the receipt.
+        synced = []
+        with mock.patch("voice_base.store._fsync_dir", side_effect=lambda d: synced.append(Path(d))):
+            put(self.store, self.audio)
+        day = self.store.audio_path(SID).parent
+        root = Path(self.tmp.name)
+        for d in [day, day.parent, day.parent.parent, root / "audio", root]:
+            self.assertIn(d, synced, f"{d} not synced")
