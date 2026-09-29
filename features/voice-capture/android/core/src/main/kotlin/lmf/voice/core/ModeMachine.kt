@@ -29,7 +29,16 @@ sealed interface Effect {
     data object SealSegment : Effect
     data object RevokeIdentity : Effect
     data class StartCapture(val mode: Mode, val mic: MicType) : Effect
+    /** The mode is now Off, and why. */
     data class Announce(val cause: OffCause) : Effect
+
+    /**
+     * A raise or switch to [mode] was refused and nothing changed. Distinct from [Announce]:
+     * whatever was running is still running, so the operator must not be told "Off".
+     */
+    data class Refused(val mode: Mode, val cause: OffCause) : Effect {
+        val message: String get() = "Can't switch to ${mode.name.lowercase()}: " + cause.message.removePrefix("Off: ")
+    }
     data object PromptDeclare : Effect
 }
 
@@ -68,7 +77,7 @@ object ModeMachine {
             val off = s.copy(mode = Mode.OFF, setBy = SetBy.OPERATOR, cause = OffCause.OPERATOR, atMs = atMs)
             return Transition(off, listOf(Effect.StopCapture, Effect.SealSegment))
         }
-        Guard.refusal(target, s.mic, c, cfg)?.let { return Transition(s, listOf(Effect.Announce(it))) }
+        Guard.refusal(target, s.mic, c, cfg)?.let { return Transition(s, listOf(Effect.Refused(target, it))) }
         val running = s.copy(mode = target, setBy = SetBy.OPERATOR, cause = null, atMs = atMs)
         val start = Effect.StartCapture(target, s.mic)
         val effects = if (s.mode == Mode.OFF) listOf(start) else listOf(Effect.StopCapture, Effect.SealSegment, start)

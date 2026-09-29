@@ -31,7 +31,7 @@ class ModeMachineTest {
         // US2 scenario 2, second half.
         val t = run(ModeMachine.boot(0), Input.Toggle(1), c = away)
         assertEquals(Mode.OFF, t.state.mode)
-        assertEquals(listOf<Effect>(Effect.Announce(OffCause.AWAY_FROM_HOME)), t.effects)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.PASSIVE, OffCause.AWAY_FROM_HOME)), t.effects)
     }
 
     @Test fun `leaving home forces off with a reason`() {
@@ -147,6 +147,17 @@ class ModeMachineTest {
         // Review focus: storage fills while Off; the next toggle must say why nothing started.
         val t = run(ModeMachine.boot(0), Input.Toggle(1), c = home.copy(storageOk = false))
         assertEquals(Mode.OFF, t.state.mode)
-        assertEquals(listOf<Effect>(Effect.Announce(OffCause.STORAGE_FULL)), t.effects)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.PASSIVE, OffCause.STORAGE_FULL)), t.effects)
+    }
+
+    @Test fun `refusing a switch while recording does not claim to be off`() {
+        // Review finding: Passive running, Active disabled. Recording carries on, so the
+        // operator must not be told "Off".
+        val passiveOnly = Config(passiveEnabled = true, activeEnabled = false)
+        val passive = run(ModeMachine.boot(0), Input.Toggle(1), config = passiveOnly).state
+        val t = run(passive, Input.Select(Mode.ACTIVE, 2), config = passiveOnly)
+        assertEquals(Mode.PASSIVE, t.state.mode)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.DISABLED)), t.effects)
+        assertEquals("Can't switch to active: that mode is not enabled for this instance.", (t.effects[0] as Effect.Refused).message)
     }
 }
