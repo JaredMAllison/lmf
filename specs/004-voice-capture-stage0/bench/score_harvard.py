@@ -175,7 +175,9 @@ def score(sentences: list[str], transcript: str) -> dict:
     per_sentence = [results[k] for k in range(len(refs))]
     words = sum(len(r) for r in refs)
     errors = sum(r["errors"] for r in per_sentence)
-    return {"wer": errors / words, "errors": errors, "words": words, "sentences": per_sentence}
+    # Whatever no sentence claimed: the spoken label, asides, and anything the room said.
+    stray = [w for w in hyp if w is not None]
+    return {"wer": errors / words, "errors": errors, "words": words, "sentences": per_sentence, "stray": stray}
 
 
 # --- Presentation -------------------------------------------------------------
@@ -213,6 +215,7 @@ def main(argv=None) -> int:
     for n, s in enumerate(result["sentences"], 1):
         print(f"{n:2d}. {s['errors']} err  {render_ops(s['ops'])}")
     print(f"\nWER {100 * result['wer']:.1f}%  ({result['errors']} errors / {result['words']} words)")
+    print(f"Stray words (label, asides, room audio): {len(result['stray'])}: {' '.join(result['stray'])}")
     return 0
 
 

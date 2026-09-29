@@ -61,6 +61,13 @@ class Score(unittest.TestCase):
         r = score(HARVARD[1], text)
         self.assertEqual(sum(s["errors"] for s in r["sentences"]), r["errors"])
 
+    def test_words_from_the_room_are_counted_as_stray(self):
+        # Media rejection: a TV's speech lands between sentences; the score must not hide it.
+        text = " ".join(HARVARD[1][:5]) + " breaking news tonight " + " ".join(HARVARD[1][5:])
+        r = score(HARVARD[1], text)
+        self.assertEqual(r["errors"], 0)
+        self.assertEqual(r["stray"], ["breaking", "news", "tonight"])
+
 
 if __name__ == "__main__":
     unittest.main()
