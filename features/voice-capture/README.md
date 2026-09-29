@@ -39,10 +39,18 @@ because the LAN is reachable over WireGuard from anywhere (`wearable-adr-010`).
 | `GET /segments/<id>` | `{"received": true}` once audio and metadata match; the phone deletes its copy only then (FR-006) |
 | `POST /liveness` | `{"agent", "mode"}`, recorded on the base's clock |
 | `GET /liveness/gaps?since_ms=&threshold_ms=` | Gaps up to now, and whether the agent is lapsed right now |
+| `GET /status` | The transcription worker's last good pass and last error. `/health` deliberately ignores the worker, because it is the phone's home probe |
 
 Data lives under one root outside the vault (FR-008): `audio/YYYY/MM/DD/<id>.opus` and `.json`,
 `transcripts/YYYY/MM/DD/<id>.md`, `errors/`, `liveness/`. Transcripts are Markdown with provenance frontmatter,
 meant for **their own** Loom index (`marlin-adr-067`). Nothing is written to any inbox (FR-007).
+
+Robustness: stalled uploads time out after 60 s; temp files left by a crash are swept at startup; a segment that
+crashes the process is recorded under `errors/` on the next start rather than retried forever; directories are
+fsynced so a receipt survives power loss.
+
+⚠️ **If the data root is inside a Syncthing folder, exclude it** (on Marlin, `~/Documents/vault` is one: add `voice`
+to `~/Documents/vault/.stignore`). Otherwise adding any peer replicates raw audio and transcripts unencrypted (FR-015).
 
 Deploy with `base/compose.snippet.yml`. Configuration is environment only: `VOICE_BASE_DATA`, `VOICE_BASE_TOKEN_FILE`,
 `VOICE_BASE_PORT`, `VOICE_BASE_MODEL`, `VOICE_BASE_POLL_S`.

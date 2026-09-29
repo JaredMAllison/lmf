@@ -7,6 +7,8 @@ COPY voice_base ./voice_base
 ENV HF_HOME=/models
 # "voice" is already a Debian system group, so the user has its own name.
 RUN useradd --uid 1001 --create-home voicebase
+# Docker copies this ownership into an empty named volume mounted here, so the model can download.
+RUN mkdir /models && chown voicebase:voicebase /models
 USER voicebase
 EXPOSE 7840
 HEALTHCHECK --interval=30s --timeout=5s CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7840/health')"
