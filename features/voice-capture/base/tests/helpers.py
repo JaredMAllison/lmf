@@ -56,7 +56,7 @@ class FakeTranscriber:
         self.seen.append(len(pcm))
         if self.fail_on is not None and len(self.seen) == self.fail_on:
             raise RuntimeError("model fell over")
-        return [(0.0, " hello there")], [(0.2, 0.9)]
+        return [(0.0, " hello there", -0.2)], [(0.2, 0.9)]
 
 
 def put(store, audio, sid=SID, **meta):

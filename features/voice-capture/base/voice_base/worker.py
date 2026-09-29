@@ -12,7 +12,7 @@ class Transcriber(Protocol):
     name: str
 
     def transcribe(self, pcm):
-        """Return (lines, speech): lines = [(start_s, text)], speech = [(start_s, end_s)]."""
+        """Return (lines, speech): lines = [(start_s, text, avg_logprob)], speech = [(start_s, end_s)]."""
 
 
 class WhisperTranscriber:
@@ -24,7 +24,7 @@ class WhisperTranscriber:
     def transcribe(self, pcm):
         segments, _ = self._model.transcribe(pcm, language="en", vad_filter=True)
         segments = list(segments)
-        return [(s.start, s.text) for s in segments], [(s.start, s.end) for s in segments]
+        return [(s.start, s.text, s.avg_logprob) for s in segments], [(s.start, s.end) for s in segments]
 
 
 def _iso(ms: int) -> str:
