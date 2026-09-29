@@ -55,6 +55,28 @@ fsynced so a receipt survives power loss.
 ⚠️ **If the data root is inside a Syncthing folder, exclude it** (on Marlin, `~/Documents/vault` is one: add `voice`
 to `~/Documents/vault/.stignore`). Otherwise adding any peer replicates raw audio and transcripts unencrypted (FR-015).
 
+**Segments from the phone (plan 4):** 5-minute Opus segments are written to the app's `filesDir/segments/` and
+deleted there only after `GET /segments/<id>` returns `received: true`. The metadata contract is locked by
+`specs/004-voice-capture-stage0/contracts/segment-meta.example.json`, which both sides' tests check.
+
+**Transcript confidence (plan 4b):** each entry records `confidence_median`, `confidence_threshold` and
+`low_confidence_lines`. Lines under the threshold read `[mm:ss low]`. Whispered speech comes back as fluent invented
+text, so consumers must treat `low` lines as unreliable. The threshold (−0.6) is provisional.
+
+**Tiering (plan 4b, FR-027):** host-run, never in the container, because it needs the backup repository's credentials.
+
+```
+# preview: lists what would be tiered, changes nothing
+RESTIC_REPOSITORY=... RESTIC_PASSWORD_FILE=... python3 -m voice_base.tiering --data ~/Documents/vault/voice --host gretchen
+# archive to a voice-archive snapshot, verify, then remove the local .opus
+... --apply
+```
+
+Run it from `base/`. Archive snapshots are tagged `voice-archive`, so a `restic forget --tag automated` never selects
+them: tiered audio is kept, not aged out. Metadata and transcripts stay on the base; `tiered/<id>.json` names the
+snapshot. Restore a file with `restic dump <snapshot> <path>`. **It is not scheduled;** deciding when to run it is an
+operator decision.
+
 Deploy with `base/compose.snippet.yml`. Configuration is environment only: `VOICE_BASE_DATA`, `VOICE_BASE_TOKEN_FILE`,
 `VOICE_BASE_PORT`, `VOICE_BASE_MODEL`, `VOICE_BASE_POLL_S`.
 
