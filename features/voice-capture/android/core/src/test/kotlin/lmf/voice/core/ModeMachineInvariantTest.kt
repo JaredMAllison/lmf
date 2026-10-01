@@ -34,8 +34,21 @@ class ModeMachineInvariantTest {
     private fun check(prev: ModeState, i: Input, c: Conditions, cfg: Config, capturing: Boolean): Pair<ModeState, Boolean> {
         val t = ModeMachine.step(prev, i, c, cfg)
         val next = t.state
-        // 1. Nothing but an operator action raises the mode (FR-001).
-        if (prev.mode == Mode.OFF && next.mode != Mode.OFF && !operatorRaise(prev, i)) fail("$i raised $prev to ${next.mode}")
+        // 1. Only an operator action raises the mode, or the restore of exactly the choice a guard
+        //    suspended, announced (FR-001 as amended by wearable-adr-012 / lmf-adr-031).
+        val restored = t.effects.filterIsInstance<Effect.Restored>()
+        if (prev.mode == Mode.OFF && next.mode != Mode.OFF && !operatorRaise(prev, i)) {
+            if (next.setBy != SetBy.RESTORE || prev.suspended != next.mode || restored.singleOrNull()?.mode != next.mode) {
+                fail("$i raised $prev to ${next.mode}")
+            }
+        }
+        if (restored.isNotEmpty()) assertEquals(prev.suspended, restored.single().mode, "restored something never suspended")
+        // 1b. Only a guard Off suspends; an operator Off or a mic change never leaves a suspension.
+        if (next.suspended != null) assertEquals(SetBy.GUARD, next.setBy, "suspension without a guard Off: $next")
+        if (i is Input.Select && i.mode == Mode.OFF) assertNull(next.suspended)
+        if (i is Input.Detached || i is Input.Attached) {
+            if (prev.externalAttached != next.externalAttached) assertNull(next.suspended)
+        }
         if (prev.mode != Mode.OFF && next.mode != Mode.OFF && next.mode != prev.mode && i !is Input.Select) {
             fail("$i changed ${prev.mode} to ${next.mode}")
         }
@@ -50,8 +63,9 @@ class ModeMachineInvariantTest {
         }
         assertEquals(next.mode != Mode.OFF, cap, "mode ${next.mode} but capturing=$cap after $i")
         // 4. A detach never restarts capture, and revokes only after capture has stopped (FR-018).
-        if (i is Input.Detached) {
-            assertTrue(t.effects.none { it is Effect.StartCapture })
+        // (A no-op detach, with nothing attached, may coincide with a restore that conditions allow.)
+        if (i is Input.Detached && prev.externalAttached) {
+            assertTrue(t.effects.none { it is Effect.StartCapture }, "a real detach restarted capture: ${t.effects}")
             val revoke = t.effects.indexOf(Effect.RevokeIdentity)
             val stop = t.effects.indexOf(Effect.StopCapture)
             if (stop >= 0 && revoke >= 0) assertTrue(stop < revoke, "revoke before stop: ${t.effects}")

@@ -43,13 +43,14 @@ class ModeMachineTest {
         assertEquals(listOf(Effect.StopCapture, Effect.SealSegment, Effect.Announce(OffCause.AWAY_FROM_HOME)), t.effects)
     }
 
-    @Test fun `off is sticky when home returns`() {
-        // US3 scenario 2, FR-020.
+    @Test fun `a guard off is restored when home returns`() {
+        // FR-020 as amended by wearable-adr-012 (lmf-adr-031): the guard suspended the choice, so it comes back.
         val passive = run(ModeMachine.boot(0), Input.Toggle(1)).state
         val forced = run(passive, Input.Tick(2), c = away).state
         val t = run(forced, Input.Tick(3), c = home)
-        assertEquals(Mode.OFF, t.state.mode)
-        assertEquals(emptyList(), t.effects)
+        assertEquals(Mode.PASSIVE, t.state.mode)
+        assertEquals(SetBy.RESTORE, t.state.setBy)
+        assertEquals(true, t.effects.any { it is Effect.Restored })
     }
 
     @Test fun `switching passive to active reseals the segment`() {

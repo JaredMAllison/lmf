@@ -7,7 +7,8 @@ enum class Mode { OFF, PASSIVE, ACTIVE }
 enum class MicType { OPEN, THROAT, UNKNOWN }
 
 /** Who put the mode where it is. */
-enum class SetBy { OPERATOR, GUARD, BOOT }
+/** RESTORE: a suspended operator choice came back when its constraint lifted (lmf-adr-031). */
+enum class SetBy { OPERATOR, GUARD, BOOT, RESTORE }
 
 /** Why the mode is Off, or why a raise was refused. [message] is what the operator is told. */
 enum class OffCause(val message: String) {
@@ -30,6 +31,13 @@ data class ModeState(
     /** An external audio input is attached. The built-in mic is always OPEN. */
     val externalAttached: Boolean,
     val atMs: Long,
+    /**
+     * The operator's choice that a constraint has suspended, if any (lmf-adr-031). Only a guard
+     * Off sets it; any operator change, a mic change or a restart clears it.
+     */
+    val suspended: Mode? = null,
+    /** When the operator last chose a recording mode, for the restore's disclosure. */
+    val choiceAtMs: Long? = null,
 )
 
 /** What the world looks like at the moment of a step. Supplied by the platform layer. */

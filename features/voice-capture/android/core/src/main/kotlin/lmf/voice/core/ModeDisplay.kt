@@ -10,7 +10,16 @@ object ModeDisplay {
 
     fun detail(s: ModeState, atHome: Boolean): String {
         val place = if (atHome) "Home" else "Away"
-        return if (s.mode == Mode.OFF) "${s.cause?.message ?: "Off."} ($place)" else "Recording. $place."
+        if (s.mode != Mode.OFF) return "Recording. $place."
+        val resumes = s.suspended?.let { m ->
+            val name = m.name.lowercase().replaceFirstChar { it.uppercase() }
+            when (s.cause) {
+                OffCause.STORAGE_FULL -> " $name resumes when there's space."
+                OffCause.DISABLED -> " $name resumes when it's re-enabled."
+                else -> " $name resumes when you're home."
+            }
+        } ?: ""
+        return "${s.cause?.message ?: "Off."}$resumes ($place)"
     }
 
     private fun micName(m: MicType) = when (m) {

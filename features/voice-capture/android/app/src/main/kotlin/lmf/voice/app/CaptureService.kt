@@ -193,6 +193,8 @@ class CaptureService : Service(), EffectSink {
             Effect.RevokeIdentity, Effect.PromptDeclare -> {} // plan 5: device watch
             is Effect.Announce -> alert(effect.cause.message)
             is Effect.Refused -> alert(effect.message)
+            // lmf-adr-031 rule 7: a restore is always disclosed — what came back, chosen when, paused by what.
+            is Effect.Restored -> alert(effect.message)
         }
     }
 

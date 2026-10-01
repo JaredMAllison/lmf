@@ -145,7 +145,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 
 ### Functional Requirements — modes and guard
 
-- **FR-001**: The system MUST offer three modes (Off, Passive, Active) chosen only by the operator. It MUST never enter Passive or Active on its own.
+- **FR-001**: The system MUST offer three modes (Off, Passive, Active) chosen only by the operator. It MUST never enter Passive or Active on its own, **except to restore exactly the mode the operator chose, after a guard suspended it** (FR-036; `wearable-adr-012`, `lmf-adr-031`).
 - **FR-002**: The system MUST allow switching between Off and Passive with one operator action. A quick-settings tile or notification action is acceptable; the phone's side button is preferred if bindable without paid software.
 - **FR-003**: The current mode MUST be visible without unlocking the phone or opening an app.
 - **FR-004**: In Passive, the system MUST keep all captured audio. It MUST NOT depend on the operator declaring what to keep.
@@ -157,7 +157,9 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - **FR-017**: Mic identity MUST be **declared by the operator** at attach time. The system MUST NOT infer identity from the port, from signal characteristics, or from history.
 - **FR-018**: On device detachment the system MUST, in order: stop capture before any frame from a different input is written; seal and queue the current segment; revoke the declared identity; set the mode to Off; announce the reason. This MUST hold even where the guard would permit Passive on the fallback mic.
 - **FR-019**: On reattachment the system MUST offer a single action that both declares the mic and sets Passive. Declining MUST leave the mode Off with the mic declared.
-- **FR-020**: Every Off MUST be sticky: restoring the condition that caused a guard-forced Off MUST NOT resume Passive.
+- **FR-020**: *(Amended 2026-09-30, `wearable-adr-012`.)* An **operator** Off MUST be sticky: nothing but the operator raises it. A **guard-forced** Off for `AWAY_FROM_HOME`, `UNKNOWN_MIC`, `STORAGE_FULL` or `DISABLED` suspends the operator's mode instead (FR-036). A detach- or attach-forced Off clears it, because the mic changed.
+
+- **FR-036**: When the condition behind a suspending guard Off lifts, the system MUST restore the suspended mode, after re-checking every guard condition, and MUST announce what was restored, how long ago the operator chose it, and what had paused it (`lmf-adr-031` rules 3 and 7). An operator Off, a mic change or a restart MUST clear any suspension. Push-to-talk at home MUST also resume a pending suspension (plan 7, with the trigger).
 
 ### Functional Requirements — capture and the audio path
 
@@ -229,6 +231,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 
 ## Revision history
 
+- **2026-09-30** — FR-001 and FR-020 amended, FR-036 added: a guard Off suspends the operator's mode and restores it when the condition lifts, disclosed in full; an operator Off stays sticky (`wearable-adr-012`, applying LMF doctrine `lmf-adr-031`).
 - **2026-09-29** — FR-009 amended: a base answer over a VPN does not mean home (`wearable-adr-010`). The original wording failed open, because the phone reaches the base over WireGuard from anywhere.
 - **2026-09-22** — Throat mic absorbed into Stage 0 (retires the built-in-mic-only assumption). Mic identity declared with presence detection (US4, FR-017–FR-020). Live Privacy Feed pulled in from `wearable-adr-008` item 2 (US5, FR-033–FR-035). Active pulled into scope with a PTT trigger and a fixed verb set (US6, FR-014, FR-028–FR-032). Runtime changed from Termux to a purpose-built app (`wearable-adr-009`). Storage, bitrate, tiering and transcript-index requirements added (FR-021–FR-027). Old FR-014 (Active unavailable placeholder) withdrawn.
 - **2026-09-21** — Created.

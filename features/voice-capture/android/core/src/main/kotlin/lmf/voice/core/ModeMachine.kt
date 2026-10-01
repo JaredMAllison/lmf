@@ -36,6 +36,29 @@ sealed interface Effect {
      * A raise or switch to [mode] was refused and nothing changed. Distinct from [Announce]:
      * whatever was running is still running, so the operator must not be told "Off".
      */
+    /**
+     * A suspended operator choice came back (lmf-adr-031 rules 3 and 7): what came back, how long
+     * ago it was chosen, and what had paused it. Durations, not clock times, because the core
+     * only sees monotonic time.
+     */
+    data class Restored(val mode: Mode, val pausedBy: OffCause, val sinceChoiceMs: Long?, val sincePausedMs: Long) : Effect {
+        val message: String get() {
+            val name = mode.name.lowercase().replaceFirstChar { it.uppercase() }
+            val (lead, what) = when (pausedBy) {
+                OffCause.STORAGE_FULL -> "Storage available again" to "a full disk"
+                OffCause.DISABLED -> "Re-enabled" to "the setting"
+                else -> "Back home" to "leaving home"
+            }
+            val chose = sinceChoiceMs?.let { "You turned it on ${ago(it)} ago" } ?: "You turned it on earlier"
+            return "$lead: $name resumed. $chose; $what paused it ${ago(sincePausedMs)} ago."
+        }
+
+        private fun ago(ms: Long): String {
+            val s = ms / 1000
+            return if (s >= 3600) "${s / 3600} h ${(s % 3600) / 60} min" else "${s / 60} min ${s % 60} s"
+        }
+    }
+
     data class Refused(val mode: Mode, val cause: OffCause) : Effect {
         val message: String get() = "Can't switch to ${mode.name.lowercase()}: " + cause.message.removePrefix("Off: ")
     }
@@ -79,17 +102,41 @@ object ModeMachine {
             is Input.Detached -> detached(s, input.atMs)
             is Input.Declare -> declare(s, input, c, cfg)
         }
-        return enforceGuard(t, c, cfg, input.atMs)
+        return restoreSuspended(enforceGuard(t, c, cfg, input.atMs), c, cfg, input.atMs)
+    }
+
+    /** The guard Offs that suspend a choice rather than cancel it (wearable-adr-012). */
+    private val SUSPENDING = setOf(OffCause.AWAY_FROM_HOME, OffCause.UNKNOWN_MIC, OffCause.STORAGE_FULL, OffCause.DISABLED)
+
+    /**
+     * lmf-adr-031: when the constraint that suspended the operator's choice lifts, the choice comes
+     * back, re-checked against the guard and announced. Never anything the operator didn't choose.
+     */
+    private fun restoreSuspended(t: Transition, c: Conditions, cfg: Config, atMs: Long): Transition {
+        val s = t.state
+        val choice = s.suspended ?: return t
+        if (s.mode != Mode.OFF || Guard.refusal(choice, s.mic, c, cfg) != null) return t
+        val pausedBy = s.cause ?: return t
+        val restored = s.copy(mode = choice, setBy = SetBy.RESTORE, cause = null, suspended = null, atMs = atMs)
+        val said = Effect.Restored(choice, pausedBy, s.choiceAtMs?.let { atMs - it }, atMs - s.atMs)
+        return Transition(restored, t.effects + listOf(Effect.StartCapture(choice, s.mic), said))
     }
 
     private fun select(s: ModeState, target: Mode, c: Conditions, cfg: Config, atMs: Long): Transition {
-        if (target == s.mode) return Transition(s, NONE)
+        if (target == s.mode) {
+            // Choosing Off while a safety Off is showing is still a choice: it cancels the suspension.
+            if (target == Mode.OFF && s.suspended != null) {
+                return Transition(s.copy(setBy = SetBy.OPERATOR, cause = OffCause.OPERATOR, suspended = null, atMs = atMs), NONE)
+            }
+            return Transition(s, NONE)
+        }
         if (target == Mode.OFF) {
-            val off = s.copy(mode = Mode.OFF, setBy = SetBy.OPERATOR, cause = OffCause.OPERATOR, atMs = atMs)
+            // An operator Off is a choice: it cancels any suspension and is itself never restored.
+            val off = s.copy(mode = Mode.OFF, setBy = SetBy.OPERATOR, cause = OffCause.OPERATOR, suspended = null, atMs = atMs)
             return Transition(off, listOf(Effect.StopCapture, Effect.SealSegment))
         }
         Guard.refusal(target, s.mic, c, cfg)?.let { return Transition(s, listOf(Effect.Refused(target, it))) }
-        val running = s.copy(mode = target, setBy = SetBy.OPERATOR, cause = null, atMs = atMs)
+        val running = s.copy(mode = target, setBy = SetBy.OPERATOR, cause = null, suspended = null, choiceAtMs = atMs, atMs = atMs)
         val start = Effect.StartCapture(target, s.mic)
         val effects = if (s.mode == Mode.OFF) listOf(start) else listOf(Effect.StopCapture, Effect.SealSegment, start)
         return Transition(running, effects)
@@ -100,7 +147,9 @@ object ModeMachine {
         val s = t.state
         if (s.mode == Mode.OFF) return t
         val cause = Guard.refusal(s.mode, s.mic, c, cfg) ?: return t
-        val off = s.copy(mode = Mode.OFF, setBy = SetBy.GUARD, cause = cause, atMs = atMs)
+        // A safety Off suspends the operator's choice; it doesn't cancel it (lmf-adr-031).
+        val off = s.copy(mode = Mode.OFF, setBy = SetBy.GUARD, cause = cause,
+            suspended = if (cause in SUSPENDING) s.mode else null, atMs = atMs)
         return Transition(off, t.effects + listOf(Effect.StopCapture, Effect.SealSegment, Effect.Announce(cause)))
     }
 
@@ -122,6 +171,7 @@ object ModeMachine {
             cause = if (recording) OffCause.MIC_DETACHED else s.cause,
             mic = MicType.OPEN,
             externalAttached = false,
+            suspended = null, // the declared mic is gone: not the same choice (lmf-adr-031 rule 5)
             atMs = atMs,
         )
         return Transition(next, effects)
@@ -146,6 +196,7 @@ object ModeMachine {
             cause = if (recording) OffCause.MIC_ATTACHED else s.cause,
             mic = MicType.UNKNOWN,
             externalAttached = true,
+            suspended = null, // a different input: not the same choice (lmf-adr-031 rule 5)
             atMs = atMs,
         )
         return Transition(next, effects)
