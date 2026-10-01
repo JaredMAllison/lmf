@@ -16,7 +16,7 @@ object ModeDisplay {
             when (s.cause) {
                 OffCause.STORAGE_FULL -> " $name resumes when there's space."
                 OffCause.DISABLED -> " $name resumes when it's re-enabled."
-                else -> " $name resumes when you're home."
+                else -> " $name resumes when the base answers."
             }
         } ?: ""
         return "${s.cause?.message ?: "Off."}$resumes ($place)"

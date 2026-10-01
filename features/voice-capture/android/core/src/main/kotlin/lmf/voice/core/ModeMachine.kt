@@ -47,7 +47,8 @@ sealed interface Effect {
             val (lead, what) = when (pausedBy) {
                 OffCause.STORAGE_FULL -> "Storage available again" to "a full disk"
                 OffCause.DISABLED -> "Re-enabled" to "the setting"
-                else -> "Back home" to "leaving home"
+                // Say what the phone observed, not a guess at why: it can't tell leaving home from the base going down.
+                else -> "Base answering again" to "the base not answering (counts as away)"
             }
             val chose = sinceChoiceMs?.let { "You turned it on ${ago(it)} ago" } ?: "You turned it on earlier"
             return "$lead: $name resumed. $chose; $what paused it ${ago(sincePausedMs)} ago."

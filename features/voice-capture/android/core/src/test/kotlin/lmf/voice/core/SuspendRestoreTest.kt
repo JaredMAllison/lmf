@@ -26,7 +26,9 @@ class SuspendRestoreTest {
         assertEquals(Mode.PASSIVE, restored.mode)
         // lmf-adr-031 rule 7: what came back, chosen when, paused by what.
         assertEquals(
-            "Back home: Passive resumed. You turned it on 1 min 9 s ago; leaving home paused it 1 min 0 s ago.",
+            // Rule 7 means the cause as observed: the phone can't tell leaving home from the base going
+            // down (found on the A16, 2026-09-30, when the base was stopped at home).
+            "Base answering again: Passive resumed. You turned it on 1 min 9 s ago; the base not answering (counts as away) paused it 1 min 0 s ago.",
             restored.message,
         )
     }
@@ -85,6 +87,6 @@ class SuspendRestoreTest {
 
     @Test fun `the display says a suspended choice will come back`() {
         val left = run(passiveAt(1_000), Input.Tick(2_000), c = away).state
-        assertTrue(ModeDisplay.detail(left, atHome = false).contains("Passive resumes when you're home"))
+        assertTrue(ModeDisplay.detail(left, atHome = false).contains("Passive resumes when the base answers"))
     }
 }
