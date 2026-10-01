@@ -25,6 +25,8 @@ The operator, 2026-09-30, verbatim:
 
 > *"Yes, drop the reminders, keep push-to-talk. This concept of re-enabling states needs to be part of doctrine. And the separation between a choice and a constraint and how I prefer to engineer that dynamic."*
 
+> *"It's also important that the operator be advised of these things and be really clear because this potentially can sneak in a, well, you agreed to this one thing really far back, which means this. I can only do this for, decisions for LMF can only use this for benefiting the operator directly."*
+
 ## Decision
 
 **A constraint may suspend a choice while it applies. It never cancels it. Only the operator cancels a choice.**
@@ -35,15 +37,18 @@ The operator, 2026-09-30, verbatim:
 4. **An operator's own change is a new choice.** A manual Off is not suspended; it is chosen. It persists until the operator changes it, and no constraint lifting brings back the old state.
 5. **If the constraint changed what the choice means, it is not the same choice.** Example: the mic that was declared is no longer attached. Then the system does not restore. It offers the operator a **one-action** way to choose again.
 6. **Suspension is bounded by the episode.** A suspended choice survives only while the system runs. After a restart the system starts from its safe default, because the restart broke the continuity that made the old choice still current. A feature may set a shorter bound; it may not set a longer one without its own ADR.
+7. **The operator is told plainly, every time.** Every restore says what is being restored, when the operator chose it, and which constraint had suspended it. The restored state is **exactly** the choice as declared, never a broader reading of it. An old agreement is never stretched to cover something new: *"you agreed to this one thing long ago, which means this"* is the abuse this rule exists to prevent.
+8. **Restoration serves the operator, and only the operator.** This mechanism may restore only choices whose benefit goes to the operator directly. It may never restore a choice that mainly serves the system, a vendor, the instance's maintainers or any third party: sharing, telemetry, consents, data access, notifications on others' behalf. Those require a fresh, explicit choice every time they lapse.
 
 ### Test (for `spec/principles.md`)
 
-**When a constraint lifts, does the operator get back exactly what they chose, without having to remember to ask? And is a state they chose themselves left exactly as they set it?**
+**When a constraint lifts, does the operator get back exactly what they chose, without having to remember to ask, told plainly what came back and why? Is a state they chose themselves left exactly as they set it? And does every restored choice serve the operator, and only the operator?**
 
 ## Consequences
 
 - **Refines, does not replace,** "Mode Is Operator-Declared, Never Inferred." The declaration is still the only source of a mode. What changes is that a declaration persists through a constraint instead of being erased by it.
 - **Removes a hidden burden** that fell on working memory, which is the faculty the operator's prosthetics compensate for: noticing that a safety override has ended and re-choosing.
 - **Costs:** every guarded feature needs the choice and the constraint as separate state, a cause attached to every override, and restore logic that re-checks all constraints. That is more state than a single "current mode."
-- **Risk:** a restore the operator didn't expect. Mitigated by the announcement (2, 3), the same-meaning rule (5), and the episode bound (6).
+- **Risk:** a restore the operator didn't expect. Mitigated by the announcement (2, 3), the same-meaning rule (5), the episode bound (6), and full disclosure (7).
+- **Risk:** the mechanism becomes a dark pattern (stale consent revived, or a narrow agreement read broadly). Closed by rules 7 and 8: a restore is disclosed in full, is exactly the original choice, and can only bring back what serves the operator.
 - **First application:** Marlin `wearable-adr-012`: the guard-forced Off on leaving home resumes Passive when home returns. A detach-forced Off does not resume (rule 5), and an operator Off is never resumed (rule 4).
