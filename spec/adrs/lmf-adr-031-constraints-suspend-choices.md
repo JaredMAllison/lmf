@@ -21,9 +21,9 @@ That reading failed in practice on 2026-09-30. The wearable's capture guard (Mar
 
 The operator, 2026-09-30, verbatim:
 
-> *"Turning it off when I leave is a safety measure, not something I'm choosing to turn it off. It's just a safety feature, which means that automatically turning it back on, if it was automatically turned off, makes sense. And if I manually turn it off, then it makes sense that I would have to manually turn it back on."*
+> *"Right. Uh, so turning it off when I leave is is for is is a safety measure, not something I'm not choosing to turn it off. It's just a, a safety measure of the uh, safety feature, which means that automatically turning it back on, if it was automatically turned off, makes sense. And if I manually turn it off, then it makes sense that I would have to manually turn it back on."*
 
-> *"This concept of re-enabling states needs to be part of doctrine. And the separation between a choice and a constraint and how I prefer to engineer that dynamic."*
+> *"Yes, drop the reminders, keep push-to-talk. This concept of re-enabling states needs to be part of doctrine. And the separation between a choice and a constraint and how I prefer to engineer that dynamic."*
 
 ## Decision
 
