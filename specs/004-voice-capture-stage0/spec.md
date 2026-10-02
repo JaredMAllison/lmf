@@ -187,7 +187,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - **FR-029**: No verb in the set may delete or overwrite. Every verb MUST append or set a field.
 - **FR-030**: Utterance parsing MUST happen on the phone. Verbs requiring the base MUST queue when the base is unreachable, and the queue MUST be announced (`wearable-adr-001`, `wearable-adr-003`).
 - **FR-031**: The Active trigger MUST function while the mode is Off. It MUST open the input only for the duration of the hold, mark the resulting segment declared, and MUST NOT change the mode.
-- **FR-032**: The system MUST hold audio focus from trigger press until the spoken response completes, and release it afterwards.
+- **FR-032**: *(Amended 2026-10-01, day map design.)* The system MUST hold audio focus while a spoken response plays and MUST release it when the response completes **or is interrupted**. A trigger press during a spoken response MUST stop it at once and start nothing else (barge-in).
 
 ### Functional Requirements — the Live Privacy Feed
 
@@ -231,6 +231,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 
 ## Revision history
 
+- **2026-10-01** — FR-032 amended: barge-in (any trigger press stops a spoken response; focus released on completion or interruption). Day map, phone side designed in `2026-10-01-day-map-phone-design.md`: a hold slot (`map`, `status`, `time`), the cockpit's `/api/map` spoken after the phone's live line, a cache spoken age first, and an on-device "elaborate" window.
 - **2026-09-30** — FR-001 and FR-020 amended, FR-036 added: a guard Off suspends the operator's mode and restores it when the condition lifts, disclosed in full; an operator Off stays sticky (`wearable-adr-012`, applying LMF doctrine `lmf-adr-031`).
 - **2026-09-29** — FR-009 amended: a base answer over a VPN does not mean home (`wearable-adr-010`). The original wording failed open, because the phone reaches the base over WireGuard from anywhere.
 - **2026-09-22** — Throat mic absorbed into Stage 0 (retires the built-in-mic-only assumption). Mic identity declared with presence detection (US4, FR-017–FR-020). Live Privacy Feed pulled in from `wearable-adr-008` item 2 (US5, FR-033–FR-035). Active pulled into scope with a PTT trigger and a fixed verb set (US6, FR-014, FR-028–FR-032). Runtime changed from Termux to a purpose-built app (`wearable-adr-009`). Storage, bitrate, tiering and transcript-index requirements added (FR-021–FR-027). Old FR-014 (Active unavailable placeholder) withdrawn.

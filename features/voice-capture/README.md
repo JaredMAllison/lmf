@@ -26,6 +26,14 @@ cd features/voice-capture/base && ~/.venvs/whisper/bin/python -m unittest discov
 
 The base tests need a Python with `faster-whisper`, `av` and `numpy` (`requirements.txt`). They never load a model.
 
+## The day map (phone)
+
+The side-button hold, or the **Say** quick-settings tile, runs the Quickhack in the hold slot (Settings: `map`, `status` or `time`). `map` speaks the phone's live line, then the cockpit's `/api/map` brief. A press while speaking stops it. After a brief, saying "elaborate" within about 4 seconds gets the verbose map (on-device recognition, mic permission required).
+
+To make the hold work: Settings → Apps → Default apps → Digital assistant app → **Voice capture**, then Side button → Press and hold → Digital assistant. Cockpit URL and login go in the app's Settings, or by `adb run-as lmf.voice.app` into `shared_prefs/voice.xml`, never through chat.
+
+Design: `specs/004-voice-capture-stage0/2026-10-01-day-map-phone-design.md`.
+
 ## The base
 
 A standard-library HTTP service on port 7840. Everything except `/health` needs `Authorization: Bearer <token>`,
