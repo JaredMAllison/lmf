@@ -151,4 +151,28 @@ class DayMapTest {
         assertEquals("No cockpit address is set; add it in Voice capture's settings.",
             MapSpeech.words(Fetch.UNCONFIGURED, null, null, now, clock24 = false, verbose = false))
     }
+
+    // --- the stamp leads (operator, 2026-10-01: "I would want the timestamp at the very beginning") ---
+
+    private val live = "Mode is Off, home. 2 segments kept aside."
+
+    @Test fun `a cached brief leads with its stamp, then the live line, then the old map`() {
+        assertEquals("From 7:40 this morning. Mode is Off, home. 2 segments kept aside. Old.",
+            MapSpeech.words(Fetch.UNREACHABLE, null, cached, now, clock24 = false, verbose = false, live = live))
+    }
+
+    @Test fun `a reason for the cache follows the stamp`() {
+        assertEquals("From 7:40 this morning. The cockpit refused the login. Mode is Off, home. 2 segments kept aside. Old.",
+            MapSpeech.words(Fetch.REFUSED, null, cached, now, clock24 = false, verbose = false, live = live))
+    }
+
+    @Test fun `a fresh brief is the live line then the map`() {
+        assertEquals("Mode is Off, home. 2 segments kept aside. Fresh.",
+            MapSpeech.words(Fetch.OK, fresh, cached, now, clock24 = false, verbose = false, live = live))
+    }
+
+    @Test fun `with no cache the live line still comes first`() {
+        assertEquals("Mode is Off, home. 2 segments kept aside. No map yet; the host hasn't answered since the app started.",
+            MapSpeech.words(Fetch.UNREACHABLE, null, null, now, clock24 = false, verbose = false, live = live))
+    }
 }

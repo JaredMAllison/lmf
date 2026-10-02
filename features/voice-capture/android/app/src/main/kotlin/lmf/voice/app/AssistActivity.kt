@@ -67,21 +67,19 @@ class AssistActivity : Activity() {
         when (Quickhacks.resolve(prefs.holdSlot)) {
             "time" -> speaker.say(TimePhrasing.say(LocalTime.now(), DateFormat.is24HourFormat(this))) { done() }
             "status" -> speaker.say(LiveLine.status(live)) { done() }
-            else -> {
-                speaker.say(LiveLine.text(live)) // phone-local: spoken while the map is fetched
-                map(verbose = false) { listenForMore() }
-            }
+            // The live line waits for the fetch, so a cached map's stamp can lead (MapSpeech).
+            else -> map(verbose = false, live = LiveLine.text(live)) { listenForMore() }
         }
     }
 
     /** Fetch, cache on success, and speak fresh, aged or nothing. */
-    private fun map(verbose: Boolean, then: () -> Unit) {
+    private fun map(verbose: Boolean, live: String = "", then: () -> Unit) {
         val client = MapClient(prefs)
         net.execute {
             val r = client.get(verbose)
             if (r.map != null) cache.save(verbose, r.map)
             val words = MapSpeech.words(r.fetch, r.map, cache.load(verbose), ZonedDateTime.now(),
-                DateFormat.is24HourFormat(this), verbose)
+                DateFormat.is24HourFormat(this), verbose, live)
             main.post { if (busy) speaker.say(words) { then() } }
         }
     }

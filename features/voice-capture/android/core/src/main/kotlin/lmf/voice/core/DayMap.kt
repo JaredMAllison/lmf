@@ -46,17 +46,20 @@ enum class Fetch { OK, UNREACHABLE, REFUSED, UNCONFIGURED }
 object MapPhrasing {
     fun none() = "No map yet; the host hasn't answered since the app started."
 
-    fun aged(text: String, generatedAt: String, now: ZonedDateTime, clock24: Boolean): String {
+    fun aged(text: String, generatedAt: String, now: ZonedDateTime, clock24: Boolean) = "${stamp(generatedAt, now, clock24)}: $text"
+
+    /** "From 7:40 this morning", "From yesterday at 6:20 PM", "This map is 9 days old", or "From an unknown time". */
+    fun stamp(generatedAt: String, now: ZonedDateTime, clock24: Boolean): String {
         val at = try {
             OffsetDateTime.parse(generatedAt).atZoneSameInstant(now.zone)
         } catch (e: DateTimeParseException) {
-            return "From an unknown time: $text"
+            return "From an unknown time"
         }
         val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate())
         return when {
-            days <= 0 -> "From ${clock(at.toLocalTime(), clock24, withPeriod = false)} ${partOfDay(at.hour)}: $text"
-            days == 1L -> "From yesterday at ${clock(at.toLocalTime(), clock24, withPeriod = true)}: $text"
-            else -> "This map is $days days old: $text"
+            days <= 0 -> "From ${clock(at.toLocalTime(), clock24, withPeriod = false)} ${partOfDay(at.hour)}"
+            days == 1L -> "From yesterday at ${clock(at.toLocalTime(), clock24, withPeriod = true)}"
+            else -> "This map is $days days old"
         }
     }
 
@@ -69,21 +72,26 @@ object MapPhrasing {
 
 /** Fresh, cached, or nothing: the words `map` speaks after the live line. */
 object MapSpeech {
-    fun words(fetch: Fetch, fresh: MapText?, cached: MapText?, now: ZonedDateTime, clock24: Boolean, verbose: Boolean): String {
-        if (fetch == Fetch.OK && fresh != null) return fresh.text
+    /**
+     * `live` is the phone's live line, given for a brief and omitted for verbose. When the map is
+     * cached, its stamp leads everything, so the age is heard first (operator, 2026-10-01: "I would
+     * want the timestamp at the very beginning"); the live line itself is always current.
+     */
+    fun words(fetch: Fetch, fresh: MapText?, cached: MapText?, now: ZonedDateTime, clock24: Boolean, verbose: Boolean, live: String = ""): String {
+        val lead = if (live.isEmpty()) "" else "$live "
+        if (fetch == Fetch.OK && fresh != null) return lead + fresh.text
         // A missing setting is named as one: "the host hasn't answered" would send the operator to the wrong fix.
-        if (fetch == Fetch.UNCONFIGURED && cached == null) return "No cockpit address is set; add it in Voice capture's settings."
-        val prefix = when (fetch) {
+        if (fetch == Fetch.UNCONFIGURED && cached == null) return lead + "No cockpit address is set; add it in Voice capture's settings."
+        val reason = when (fetch) {
             Fetch.REFUSED -> "The cockpit refused the login. "
             Fetch.UNCONFIGURED -> "No cockpit address is set. "
             else -> ""
         }
-        val body = when {
-            cached != null -> MapPhrasing.aged(cached.text, cached.generatedAt, now, clock24)
-            verbose -> "No longer version cached."
-            else -> MapPhrasing.none()
+        if (cached != null) {
+            val stamp = MapPhrasing.stamp(cached.generatedAt, now, clock24)
+            return if (live.isEmpty()) "$reason$stamp: ${cached.text}" else "$stamp. $reason$lead${cached.text}"
         }
-        return prefix + body
+        return lead + reason + if (verbose) "No longer version cached." else MapPhrasing.none()
     }
 }
 
