@@ -1,0 +1,126 @@
+package lmf.voice.core
+
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class DayMapTest {
+    private val zone = ZoneId.of("America/Los_Angeles")
+    private val now = ZonedDateTime.of(2026, 10, 1, 19, 40, 0, 0, zone)
+    private val passive = ModeMachine.boot(0).copy(mode = Mode.PASSIVE, cause = null, mic = MicType.THROAT)
+
+    // --- the live line: the phone's own first sentence ---
+
+    @Test fun `live line says the mode and the place`() {
+        assertEquals("Passive, home.", LiveLine.text(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
+    }
+
+    @Test fun `backlog and kept-aside are said only when there are some`() {
+        assertEquals("Passive, away. 3 segments waiting to sync. 1 kept aside.",
+            LiveLine.text(LiveStatus(passive, atHome = false, waiting = 3, keptAside = 1)))
+        assertEquals("Passive, home. 1 segment waiting to sync.",
+            LiveLine.text(LiveStatus(passive, atHome = true, waiting = 1, keptAside = 0)))
+    }
+
+    @Test fun `an agent that isn't running is said, not hidden`() {
+        assertEquals("Voice capture isn't running.", LiveLine.text(LiveStatus(null, atHome = false, waiting = 0, keptAside = 0)))
+    }
+
+    @Test fun `status adds the declared mic`() {
+        assertEquals("Passive, home. Throat mic.", LiveLine.status(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
+        assertEquals("Voice capture isn't running.", LiveLine.status(LiveStatus(null, atHome = true, waiting = 0, keptAside = 0)))
+    }
+
+    // --- the cached map, always spoken with its age ---
+
+    @Test fun `a map from today names the time and the part of the day`() {
+        assertEquals("From 7:40 this morning: Systems fine.", MapPhrasing.aged("Systems fine.", "2026-10-01T07:40:00-07:00", now, clock24 = false))
+        assertEquals("From 2:05 this afternoon: X", MapPhrasing.aged("X", "2026-10-01T14:05:00-07:00", now, clock24 = false))
+        assertEquals("From 18:20 this evening: X", MapPhrasing.aged("X", "2026-10-01T18:20:00-07:00", now, clock24 = true))
+    }
+
+    @Test fun `a map from yesterday says yesterday`() {
+        assertEquals("From yesterday at 6:20 PM: X", MapPhrasing.aged("X", "2026-09-30T18:20:00-07:00", now, clock24 = false))
+        assertEquals("From yesterday at 18:20: X", MapPhrasing.aged("X", "2026-09-30T18:20:00-07:00", now, clock24 = true))
+    }
+
+    @Test fun `an older map says how many days old`() {
+        assertEquals("This map is 9 days old: X", MapPhrasing.aged("X", "2026-09-22T08:00:00-07:00", now, clock24 = false))
+    }
+
+    @Test fun `the age is read in the phone's zone, not the host's`() {
+        // 02:40 UTC on the 2nd is 19:40 on the 1st in Los Angeles: today, this evening.
+        assertEquals("From 7:40 this evening: X", MapPhrasing.aged("X", "2026-10-02T02:40:00Z", now, clock24 = false))
+    }
+
+    @Test fun `a host clock slightly ahead reads as today, not as a negative age`() {
+        assertEquals("From 7:45 this evening: X", MapPhrasing.aged("X", "2026-10-01T19:45:00-07:00", now, clock24 = false))
+    }
+
+    @Test fun `an unreadable time is said, never guessed`() {
+        assertEquals("From an unknown time: X", MapPhrasing.aged("X", "soon", now, clock24 = false))
+    }
+
+    // --- fresh, cached, or nothing ---
+
+    private val fresh = MapText("Fresh.", "2026-10-01T19:39:00-07:00")
+    private val cached = MapText("Old.", "2026-10-01T07:40:00-07:00")
+
+    @Test fun `a fresh map is spoken as is`() {
+        assertEquals("Fresh.", MapSpeech.words(Fetch.OK, fresh, cached, now, clock24 = false, verbose = false))
+    }
+
+    @Test fun `no answer speaks the cache age first`() {
+        assertEquals("From 7:40 this morning: Old.", MapSpeech.words(Fetch.UNREACHABLE, null, cached, now, clock24 = false, verbose = false))
+    }
+
+    @Test fun `a refused login is said before the cache`() {
+        assertEquals("The cockpit refused the login. From 7:40 this morning: Old.",
+            MapSpeech.words(Fetch.REFUSED, null, cached, now, clock24 = false, verbose = false))
+    }
+
+    @Test fun `with no cache it says so`() {
+        assertEquals("No map yet; the host hasn't answered since the app started.",
+            MapSpeech.words(Fetch.UNREACHABLE, null, null, now, clock24 = false, verbose = false))
+        assertEquals("No longer version cached.", MapSpeech.words(Fetch.UNREACHABLE, null, null, now, clock24 = false, verbose = true))
+    }
+
+    // --- the hold slot ---
+
+    @Test fun `the slot resolves to a known command`() {
+        assertEquals("time", Quickhacks.resolve("time"))
+        assertEquals("status", Quickhacks.resolve(" Status "))
+    }
+
+    @Test fun `an unknown or empty slot falls back to map`() {
+        assertEquals("map", Quickhacks.resolve("weather"))
+        assertEquals("map", Quickhacks.resolve(""))
+        assertEquals("map", Quickhacks.resolve(null))
+    }
+
+    // --- time ---
+
+    @Test fun `time follows the phone's clock setting`() {
+        assertEquals("It's 7:42 AM.", TimePhrasing.say(LocalTime.of(7, 42), clock24 = false))
+        assertEquals("It's 7:42 PM.", TimePhrasing.say(LocalTime.of(19, 42), clock24 = false))
+        assertEquals("It's 19:42.", TimePhrasing.say(LocalTime.of(19, 42), clock24 = true))
+    }
+
+    // --- "elaborate" ---
+
+    @Test fun `elaborate is heard through fillers, case and punctuation`() {
+        assertTrue(ElaborateMatcher.matches(listOf("Elaborate.")))
+        assertTrue(ElaborateMatcher.matches(listOf("uh elaborate")))
+        assertTrue(ElaborateMatcher.matches(listOf("collaborate", "elaborate")))  // any of the recogniser's guesses
+    }
+
+    @Test fun `anything else is not elaborate`() {
+        assertFalse(ElaborateMatcher.matches(listOf("don't elaborate")))
+        assertFalse(ElaborateMatcher.matches(listOf("collaborate")))
+        assertFalse(ElaborateMatcher.matches(emptyList()))
+    }
+}

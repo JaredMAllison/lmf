@@ -1,0 +1,111 @@
+package lmf.voice.core
+
+import java.time.LocalTime
+import java.time.OffsetDateTime
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
+import java.util.Locale
+
+/*
+ * The day map, phone side (specs/004-voice-capture-stage0/2026-10-01-day-map-phone-design.md).
+ * Everything here decides what to SAY; nothing here touches Android. The app layer fetches,
+ * caches, speaks and listens.
+ */
+
+/** What the phone knows about itself. `state` is null when the capture agent isn't running. */
+data class LiveStatus(val state: ModeState?, val atHome: Boolean, val waiting: Int, val keptAside: Int)
+
+/** The phone's own first sentence, always live, never cached. */
+object LiveLine {
+    fun text(s: LiveStatus): String {
+        val st = s.state ?: return "Voice capture isn't running."
+        val mode = st.mode.name.lowercase().replaceFirstChar { it.uppercase() }
+        val parts = mutableListOf("$mode, ${if (s.atHome) "home" else "away"}.")
+        if (s.waiting > 0) parts += "${s.waiting} ${if (s.waiting == 1) "segment" else "segments"} waiting to sync."
+        if (s.keptAside > 0) parts += "${s.keptAside} kept aside."
+        return parts.joinToString(" ")
+    }
+
+    /** The `status` Quickhack: the live line plus the declared mic. */
+    fun status(s: LiveStatus): String {
+        val st = s.state ?: return text(s)
+        return "${text(s)} ${ModeDisplay.micName(st.mic).replaceFirstChar { it.uppercase() }}."
+    }
+}
+
+/** A map as the cockpit served it: its text and when the cockpit built it (ISO-8601 with offset). */
+data class MapText(val text: String, val generatedAt: String)
+
+/** How the fetch went. REFUSED = the cockpit answered 401: the login is wrong. */
+enum class Fetch { OK, UNREACHABLE, REFUSED }
+
+/** A cached map is always spoken with its age first, and never refused for being old. */
+object MapPhrasing {
+    fun none() = "No map yet; the host hasn't answered since the app started."
+
+    fun aged(text: String, generatedAt: String, now: ZonedDateTime, clock24: Boolean): String {
+        val at = try {
+            OffsetDateTime.parse(generatedAt).atZoneSameInstant(now.zone)
+        } catch (e: DateTimeParseException) {
+            return "From an unknown time: $text"
+        }
+        val days = ChronoUnit.DAYS.between(at.toLocalDate(), now.toLocalDate())
+        return when {
+            days <= 0 -> "From ${clock(at.toLocalTime(), clock24, withPeriod = false)} ${partOfDay(at.hour)}: $text"
+            days == 1L -> "From yesterday at ${clock(at.toLocalTime(), clock24, withPeriod = true)}: $text"
+            else -> "This map is $days days old: $text"
+        }
+    }
+
+    private fun partOfDay(hour: Int) = when {
+        hour < 12 -> "this morning"
+        hour < 17 -> "this afternoon"
+        else -> "this evening"
+    }
+}
+
+/** Fresh, cached, or nothing: the words `map` speaks after the live line. */
+object MapSpeech {
+    fun words(fetch: Fetch, fresh: MapText?, cached: MapText?, now: ZonedDateTime, clock24: Boolean, verbose: Boolean): String {
+        if (fetch == Fetch.OK && fresh != null) return fresh.text
+        val prefix = if (fetch == Fetch.REFUSED) "The cockpit refused the login. " else ""
+        val body = when {
+            cached != null -> MapPhrasing.aged(cached.text, cached.generatedAt, now, clock24)
+            verbose -> "No longer version cached."
+            else -> MapPhrasing.none()
+        }
+        return prefix + body
+    }
+}
+
+/** The commands the side-button hold can run. Only those that need no microphone, for now. */
+object Quickhacks {
+    const val DEFAULT = "map"
+    val names = listOf("map", "status", "time")
+
+    /** An unknown or empty slot runs `map`, so the hold always says something. */
+    fun resolve(slot: String?): String = slot?.trim()?.lowercase()?.takeIf { it in names } ?: DEFAULT
+}
+
+object TimePhrasing {
+    fun say(t: LocalTime, clock24: Boolean) = "It's ${clock(t, clock24, withPeriod = true)}."
+}
+
+/** Whether the recogniser heard "elaborate". It returns several guesses; any one is enough. */
+object ElaborateMatcher {
+    private val fillers = setOf("uh", "um", "er", "ah", "okay", "ok", "please")
+
+    fun matches(heard: List<String>): Boolean = heard.any { guess ->
+        guess.lowercase().replace(Regex("[^a-z' ]"), " ").split(' ')
+            .filter { it.isNotBlank() && it !in fillers } == listOf("elaborate")
+    }
+}
+
+/** "7:42", "7:42 PM" or "19:42". With the period omitted when the sentence already says it. */
+internal fun clock(t: LocalTime, clock24: Boolean, withPeriod: Boolean): String = when {
+    clock24 -> t.format(DateTimeFormatter.ofPattern("H:mm"))
+    withPeriod -> t.format(DateTimeFormatter.ofPattern("h:mm a", Locale.US))
+    else -> t.format(DateTimeFormatter.ofPattern("h:mm"))
+}

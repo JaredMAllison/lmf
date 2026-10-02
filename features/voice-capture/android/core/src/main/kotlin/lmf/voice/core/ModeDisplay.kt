@@ -22,7 +22,7 @@ object ModeDisplay {
         return "${s.cause?.message ?: "Off."}$resumes ($place)"
     }
 
-    private fun micName(m: MicType) = when (m) {
+    fun micName(m: MicType) = when (m) {
         MicType.OPEN -> "open mic"
         MicType.THROAT -> "throat mic"
         MicType.UNKNOWN -> "undeclared mic"
