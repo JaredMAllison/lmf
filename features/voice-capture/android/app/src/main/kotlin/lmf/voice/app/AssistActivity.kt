@@ -28,13 +28,19 @@ class AssistActivity : Activity() {
     private lateinit var window: ElaborateWindow
     private lateinit var cache: MapCache
     private var busy = false
-    // However the answer ends (or fails to), the invisible activity never outlives this.
+    // However the answer ends (or fails to), the invisible activity never outlives 20 s without
+    // progress. It measures stalls, not length: a long verbose map keeps re-arming it.
     private val deadline = Runnable { speaker.stop(); window.cancel(); done() }
+
+    private fun rearm() {
+        main.removeCallbacks(deadline)
+        main.postDelayed(deadline, 20_000)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        speaker = Speaker(this)
+        speaker = Speaker(this).also { it.onProgress = { if (busy) rearm() } }
         window = ElaborateWindow(this)
         cache = MapCache(this)
         run()
@@ -62,7 +68,7 @@ class AssistActivity : Activity() {
 
     private fun run() {
         busy = true
-        main.postDelayed(deadline, 45_000)
+        rearm()
         val live = CaptureService.live(this)
         when (Quickhacks.resolve(prefs.holdSlot)) {
             "time" -> speaker.say(TimePhrasing.say(LocalTime.now(), DateFormat.is24HourFormat(this))) { done() }
@@ -85,6 +91,7 @@ class AssistActivity : Activity() {
     }
 
     private fun listenForMore() {
+        rearm()
         window.listen(onElaborate = { map(verbose = true) { done() } }, onClosed = { done() })
     }
 

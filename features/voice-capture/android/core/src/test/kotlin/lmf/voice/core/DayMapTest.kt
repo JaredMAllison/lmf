@@ -175,4 +175,20 @@ class DayMapTest {
         assertEquals("Mode is Off, home. 2 segments kept aside. No map yet; the host hasn't answered since the app started.",
             MapSpeech.words(Fetch.UNREACHABLE, null, null, now, clock24 = false, verbose = false, live = live))
     }
+
+    // --- pauses between items (operator, 2026-10-01: "lets add pauses between items throughout") ---
+
+    @Test fun `sentences are separate items`() {
+        assertEquals(listOf("Nothing due today.", "51 tasks overdue.", "Next up: Home blood-pressure check (log on kp.org).", "Systems fine."),
+            SpeechChunks.split("Nothing due today. 51 tasks overdue. Next up: Home blood-pressure check (log on kp.org). Systems fine."))
+    }
+
+    @Test fun `list entries are separate items`() {
+        assertEquals(listOf("Overdue: 51.", "Most recently due: 1: A (due 2026-09-30)", "2: B (due 2026-09-21)", "and 49 more."),
+            SpeechChunks.split("Overdue: 51. Most recently due: 1: A (due 2026-09-30); 2: B (due 2026-09-21); and 49 more."))
+    }
+
+    @Test fun `nothing to say gives nothing to speak`() {
+        assertEquals(emptyList(), SpeechChunks.split("  "))
+    }
 }

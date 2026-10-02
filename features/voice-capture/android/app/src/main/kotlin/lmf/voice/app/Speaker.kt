@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import lmf.voice.core.SpeechChunks
 
 /**
  * On-device text-to-speech that any press can stop at once (barge-in). Holds audio focus while
@@ -29,21 +30,24 @@ class Speaker(context: Context) {
     private val waiting = mutableListOf<Pair<String, (() -> Unit)?>>()
     private val callbacks = mutableMapOf<String, (() -> Unit)?>()
     private var next = 0
-    private var shut = false // after shutdown(), say() does nothing: no focus taken, no dead engine called
+    private var shut = false
+    /** Called as each item starts: proof the answer is still moving (AssistActivity's watchdog). */
+    var onProgress: (() -> Unit)? = null // after shutdown(), say() does nothing: no focus taken, no dead engine called
     private val tts = TextToSpeech(app) { status -> main.post { started(status == TextToSpeech.SUCCESS) } }
 
     init {
         tts.setAudioAttributes(attrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String) {}
+            override fun onStart(id: String) { main.post { onProgress?.invoke() } }
             override fun onDone(id: String) { main.post { finished(id) } }
             @Deprecated("Deprecated in Java") override fun onError(id: String) { main.post { finished(id) } }
             // An utterance the engine stops on its own (not via stop()) still counts as finished,
             // or the flow waiting on it would never end.
             override fun onStop(id: String, interrupted: Boolean) { main.post { finished(id) } }
         })
-        // Text-to-speech gets 2 s to start; after that the words go to a notification instead.
-        main.postDelayed({ if (ready == null) started(false) }, 2_000)
+        // Text-to-speech gets 6 s to start; after that the words go to a notification instead.
+        // (2 s in the design proved too short for a cold engine on the A16, 2026-10-01.)
+        main.postDelayed({ if (ready == null) started(false) }, 6_000)
     }
 
     /** Queue `text`; `onDone` runs when it has been spoken (or shown, if speech is unavailable). */
@@ -78,11 +82,20 @@ class Speaker(context: Context) {
         queued.forEach { (text, done) -> say(text, done) }
     }
 
+    /** Each item is its own utterance, with a short silence between; `onDone` follows the last. */
     private fun enqueue(text: String, onDone: (() -> Unit)?) {
+        val items = SpeechChunks.split(text).ifEmpty { listOf(text) }
         if (callbacks.isEmpty()) audio.requestAudioFocus(focus)
-        val id = "u${next++}"
-        callbacks[id] = onDone
-        tts.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+        items.forEachIndexed { i, item ->
+            if (i > 0) tts.playSilentUtterance(PAUSE_MS, TextToSpeech.QUEUE_ADD, "p${next++}")
+            val id = "u${next++}"
+            callbacks[id] = if (i == items.lastIndex) onDone else null
+            tts.speak(item, TextToSpeech.QUEUE_ADD, null, id)
+        }
+    }
+
+    private companion object {
+        const val PAUSE_MS = 350L
     }
 
     private fun finished(id: String) {

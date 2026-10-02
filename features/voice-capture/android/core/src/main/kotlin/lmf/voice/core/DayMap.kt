@@ -127,6 +127,15 @@ object ElaborateMatcher {
     }
 }
 
+/**
+ * Items to speak with a pause between them (operator, 2026-10-01): each sentence, and each entry
+ * of a "; " list. A full stop splits only when a space follows, so "kp.org)" stays whole.
+ */
+object SpeechChunks {
+    fun split(text: String): List<String> =
+        text.split(Regex("(?<=[.!?])\\s+|;\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+}
+
 /** "7:42", "7:42 PM" or "19:42". With the period omitted when the sentence already says it. */
 internal fun clock(t: LocalTime, clock24: Boolean, withPeriod: Boolean): String = when {
     clock24 -> t.format(DateTimeFormatter.ofPattern("H:mm"))
