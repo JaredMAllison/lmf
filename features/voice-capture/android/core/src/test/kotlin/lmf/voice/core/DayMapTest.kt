@@ -123,4 +123,18 @@ class DayMapTest {
         assertFalse(ElaborateMatcher.matches(listOf("collaborate")))
         assertFalse(ElaborateMatcher.matches(emptyList()))
     }
+
+    // --- whether the "elaborate" window may open (final review: it must never take the mic from capture) ---
+
+    @Test fun `the window never opens while capture is recording`() {
+        assertFalse(ElaborateGate.mayListen(Mode.PASSIVE, micGranted = true, recognizerAvailable = true))
+        assertFalse(ElaborateGate.mayListen(Mode.ACTIVE, micGranted = true, recognizerAvailable = true))
+    }
+
+    @Test fun `the window opens when capture is off or not running, with a mic and a recogniser`() {
+        assertTrue(ElaborateGate.mayListen(Mode.OFF, micGranted = true, recognizerAvailable = true))
+        assertTrue(ElaborateGate.mayListen(null, micGranted = true, recognizerAvailable = true))
+        assertFalse(ElaborateGate.mayListen(null, micGranted = false, recognizerAvailable = true))
+        assertFalse(ElaborateGate.mayListen(null, micGranted = true, recognizerAvailable = false))
+    }
 }

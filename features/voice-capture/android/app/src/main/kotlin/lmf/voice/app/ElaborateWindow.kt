@@ -10,11 +10,13 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import lmf.voice.core.ElaborateGate
 import lmf.voice.core.ElaborateMatcher
 
 /**
  * After a brief answer, listen about 4 s for "elaborate", with on-device recognition only. With
- * no mic permission or no on-device recogniser there is no window: it closes silently. Main thread.
+ * no mic permission, no on-device recogniser, or capture recording, there is no window: it
+ * closes silently (ElaborateGate). Main thread.
  */
 class ElaborateWindow(private val context: Context) {
     private val main = Handler(Looper.getMainLooper())
@@ -22,8 +24,8 @@ class ElaborateWindow(private val context: Context) {
     private var close: ((Boolean) -> Unit)? = null
 
     fun listen(onElaborate: () -> Unit, onClosed: () -> Unit) {
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ||
-            !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+        val micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!ElaborateGate.mayListen(CaptureService.current?.mode, micGranted, SpeechRecognizer.isOnDeviceRecognitionAvailable(context))) {
             onClosed()
             return
         }

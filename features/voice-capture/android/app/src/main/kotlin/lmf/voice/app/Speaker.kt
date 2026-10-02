@@ -29,6 +29,7 @@ class Speaker(context: Context) {
     private val waiting = mutableListOf<Pair<String, (() -> Unit)?>>()
     private val callbacks = mutableMapOf<String, (() -> Unit)?>()
     private var next = 0
+    private var shut = false // after shutdown(), say() does nothing: no focus taken, no dead engine called
     private val tts = TextToSpeech(app) { status -> main.post { started(status == TextToSpeech.SUCCESS) } }
 
     init {
@@ -37,7 +38,9 @@ class Speaker(context: Context) {
             override fun onStart(id: String) {}
             override fun onDone(id: String) { main.post { finished(id) } }
             @Deprecated("Deprecated in Java") override fun onError(id: String) { main.post { finished(id) } }
-            override fun onStop(id: String, interrupted: Boolean) {}
+            // An utterance the engine stops on its own (not via stop()) still counts as finished,
+            // or the flow waiting on it would never end.
+            override fun onStop(id: String, interrupted: Boolean) { main.post { finished(id) } }
         })
         // Text-to-speech gets 2 s to start; after that the words go to a notification instead.
         main.postDelayed({ if (ready == null) started(false) }, 2_000)
@@ -45,6 +48,7 @@ class Speaker(context: Context) {
 
     /** Queue `text`; `onDone` runs when it has been spoken (or shown, if speech is unavailable). */
     fun say(text: String, onDone: (() -> Unit)? = null) {
+        if (shut) return
         when (ready) {
             null -> waiting += text to onDone
             false -> { notify(text); onDone?.invoke() }
@@ -61,6 +65,7 @@ class Speaker(context: Context) {
     }
 
     fun shutdown() {
+        shut = true
         stop()
         tts.shutdown()
     }

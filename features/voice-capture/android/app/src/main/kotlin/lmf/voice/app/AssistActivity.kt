@@ -28,6 +28,8 @@ class AssistActivity : Activity() {
     private lateinit var window: ElaborateWindow
     private lateinit var cache: MapCache
     private var busy = false
+    // However the answer ends (or fails to), the invisible activity never outlives this.
+    private val deadline = Runnable { speaker.stop(); window.cancel(); done() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +52,8 @@ class AssistActivity : Activity() {
     }
 
     override fun onDestroy() {
+        busy = false // first: an in-flight fetch must not speak once we are gone
+        main.removeCallbacksAndMessages(null)
         window.cancel()
         speaker.shutdown()
         net.shutdownNow()
@@ -58,6 +62,7 @@ class AssistActivity : Activity() {
 
     private fun run() {
         busy = true
+        main.postDelayed(deadline, 45_000)
         val live = CaptureService.live(this)
         when (Quickhacks.resolve(prefs.holdSlot)) {
             "time" -> speaker.say(TimePhrasing.say(LocalTime.now(), DateFormat.is24HourFormat(this))) { done() }
@@ -86,6 +91,7 @@ class AssistActivity : Activity() {
     }
 
     private fun done() {
+        main.removeCallbacks(deadline)
         busy = false
         finish()
     }

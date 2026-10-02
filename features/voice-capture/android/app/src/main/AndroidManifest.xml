@@ -50,6 +50,7 @@
         <activity
             android:name=".AssistActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:launchMode="singleTask"
             android:excludeFromRecents="true"
             android:taskAffinity=""

@@ -93,6 +93,15 @@ object TimePhrasing {
     fun say(t: LocalTime, clock24: Boolean) = "It's ${clock(t, clock24, withPeriod = true)}."
 }
 
+/**
+ * Whether the "elaborate" window may open. Never while capture is recording: two captures compete
+ * for the mic, and Passive would silently record a gap (wearable-adr-003 forbids silent degradation).
+ */
+object ElaborateGate {
+    fun mayListen(captureMode: Mode?, micGranted: Boolean, recognizerAvailable: Boolean): Boolean =
+        micGranted && recognizerAvailable && (captureMode == null || captureMode == Mode.OFF)
+}
+
 /** Whether the recogniser heard "elaborate". It returns several guesses; any one is enough. */
 object ElaborateMatcher {
     private val fillers = setOf("uh", "um", "er", "ah", "okay", "ok", "please")
