@@ -19,5 +19,23 @@ class Prefs(context: Context) {
         get() = p.getBoolean("passive_enabled", false)
         set(v) = p.edit().putBoolean("passive_enabled", v).apply()
 
+    /** The cockpit serving the day map, e.g. http://10.0.0.8:9100, and its basic-auth login. */
+    var cockpitUrl: String
+        get() = p.getString("cockpit_url", "") ?: ""
+        set(v) = p.edit().putString("cockpit_url", v.trim().trimEnd('/')).apply()
+
+    var cockpitUser: String
+        get() = p.getString("cockpit_user", "") ?: ""
+        set(v) = p.edit().putString("cockpit_user", v.trim()).apply()
+
+    var cockpitPassword: String
+        get() = p.getString("cockpit_password", "") ?: ""
+        set(v) = p.edit().putString("cockpit_password", v).apply()
+
+    /** Which Quickhack the side-button hold runs (see core Quickhacks). */
+    var holdSlot: String
+        get() = p.getString("hold_slot", "map") ?: "map"
+        set(v) = p.edit().putString("hold_slot", v.trim().lowercase()).apply()
+
     fun config() = Config(passiveEnabled = passiveEnabled, activeEnabled = false)
 }
