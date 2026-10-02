@@ -38,7 +38,12 @@ class SegmentSync(private val dir: File, private val baseUrl: () -> String, priv
         return confirmed
     }
 
-    fun pendingCount(): Int = dir.listFiles { f -> f.name.endsWith(".json") }?.size ?: 0
+    fun pendingCount(): Int = pendingIn(dir)
+
+    companion object {
+        /** Segments written but not yet confirmed by the base: one metadata file each. */
+        fun pendingIn(dir: File): Int = dir.listFiles { f -> f.name.endsWith(".json") }?.size ?: 0
+    }
 
     private fun put(url: String, body: ByteArray, sha: String?): Int? = try {
         val c = URL(url).openConnection() as HttpURLConnection

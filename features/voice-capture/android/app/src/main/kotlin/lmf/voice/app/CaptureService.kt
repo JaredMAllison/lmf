@@ -27,6 +27,7 @@ import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
 import lmf.voice.core.FrameTee
 import lmf.voice.core.HomeTracker
+import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
@@ -53,6 +54,20 @@ class CaptureService : Service(), EffectSink {
         private const val FRAME_SAMPLES = 320 // 20 ms
         private const val MIN_FREE_BYTES = 200L * 1024 * 1024
         private const val WAKE_LEASE_MS = 10 * 60_000L
+
+        /** Whether the phone is home, as of the last state change. Written on the agent thread. */
+        @Volatile private var atHome = false
+
+        /**
+         * What the spoken live line reads (AssistActivity). The mode and place are the agent's;
+         * the counts are read from disk now, so they are never staler than the files.
+         */
+        fun live(context: Context): LiveStatus {
+            val dir = File(context.filesDir, "segments")
+            return LiveStatus(current, atHome, SegmentSync.pendingIn(dir), keptAsideIn(dir))
+        }
+
+        private fun keptAsideIn(dir: File) = listOf("quarantine", "orphans").sumOf { File(dir, it).list()?.size ?: 0 }
 
         /** What the tile shows. Written on the agent thread, read by the tile. */
         @Volatile var current: ModeState? = null
@@ -200,6 +215,7 @@ class CaptureService : Service(), EffectSink {
 
     override fun stateChanged(state: ModeState, atHome: Boolean) {
         current = state
+        Companion.atHome = atHome
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTE_ONGOING, ongoing(ModeDisplay.title(state), ModeDisplay.detail(state, atHome) + backlog()))
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
@@ -207,9 +223,8 @@ class CaptureService : Service(), EffectSink {
 
     /** " · 3 waiting to sync · 1 kept aside", so kept segments stay visible, not just alerted once. */
     private fun backlog(): String {
-        val dir = File(filesDir, "segments")
         val waiting = sync.pendingCount()
-        val kept = listOf("quarantine", "orphans").sumOf { File(dir, it).list()?.size ?: 0 }
+        val kept = keptAsideIn(File(filesDir, "segments"))
         return (if (waiting > 0) " · $waiting waiting to sync" else "") + (if (kept > 0) " · $kept kept aside" else "")
     }
 

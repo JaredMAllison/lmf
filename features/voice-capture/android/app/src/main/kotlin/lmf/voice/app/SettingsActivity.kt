@@ -12,6 +12,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import lmf.voice.core.Quickhacks
 
 /** Configuration and start/stop. Built in code: no layouts, no AndroidX. */
 class SettingsActivity : Activity() {
@@ -26,6 +27,14 @@ class SettingsActivity : Activity() {
             setText(prefs.token)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        val cockpitUrl = EditText(this).apply { hint = "Cockpit URL for the day map, e.g. http://10.0.0.8:9100"; setText(prefs.cockpitUrl) }
+        val cockpitUser = EditText(this).apply { hint = "Cockpit user"; setText(prefs.cockpitUser) }
+        val cockpitPassword = EditText(this).apply {
+            hint = "Cockpit password"
+            setText(prefs.cockpitPassword)
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val slot = EditText(this).apply { hint = "Hold runs: " + Quickhacks.names.joinToString(", "); setText(prefs.holdSlot) }
         val passive = Switch(this).apply { text = "Passive enabled (consent obtained)"; isChecked = prefs.passiveEnabled }
         val status = TextView(this)
         val save = Button(this).apply {
@@ -34,7 +43,12 @@ class SettingsActivity : Activity() {
                 prefs.baseUrl = url.text.toString()
                 prefs.token = token.text.toString()
                 prefs.passiveEnabled = passive.isChecked
-                status.text = "Saved."
+                prefs.cockpitUrl = cockpitUrl.text.toString()
+                prefs.cockpitUser = cockpitUser.text.toString()
+                prefs.cockpitPassword = cockpitPassword.text.toString()
+                prefs.holdSlot = slot.text.toString()
+                // An unknown name falls back to map; say so rather than let it look accepted.
+                status.text = "Saved. Hold runs: ${Quickhacks.resolve(prefs.holdSlot)}."
             }
         }
         val start = Button(this).apply {
@@ -48,7 +62,7 @@ class SettingsActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 96, 48, 48)
-            listOf(url, token, passive, save, start, stop, status).forEach(::addView)
+            listOf(url, token, passive, cockpitUrl, cockpitUser, cockpitPassword, slot, save, start, stop, status).forEach(::addView)
         })
     }
 

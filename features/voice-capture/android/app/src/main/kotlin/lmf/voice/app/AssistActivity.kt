@@ -1,0 +1,92 @@
+package lmf.voice.app
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.format.DateFormat
+import lmf.voice.core.LiveLine
+import lmf.voice.core.MapSpeech
+import lmf.voice.core.Quickhacks
+import lmf.voice.core.TimePhrasing
+import java.time.LocalTime
+import java.time.ZonedDateTime
+import java.util.concurrent.Executors
+
+/**
+ * Runs the Quickhack in the hold slot. No screen. Launched by the side-button hold (as the
+ * default digital assistant, ACTION_ASSIST) or by the slot tile. It stays open, invisibly, until
+ * the answer and any "elaborate" window are over: Android only lets a foreground app use the mic.
+ * A second press while it is speaking stops it at once and runs nothing (barge-in).
+ */
+class AssistActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private val net = Executors.newSingleThreadExecutor()
+    private lateinit var prefs: Prefs
+    private lateinit var speaker: Speaker
+    private lateinit var window: ElaborateWindow
+    private lateinit var cache: MapCache
+    private var busy = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        prefs = Prefs(this)
+        speaker = Speaker(this)
+        window = ElaborateWindow(this)
+        cache = MapCache(this)
+        run()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (busy) {
+            speaker.stop()
+            window.cancel()
+            done()
+        } else {
+            run()
+        }
+    }
+
+    override fun onDestroy() {
+        window.cancel()
+        speaker.shutdown()
+        net.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun run() {
+        busy = true
+        val live = CaptureService.live(this)
+        when (Quickhacks.resolve(prefs.holdSlot)) {
+            "time" -> speaker.say(TimePhrasing.say(LocalTime.now(), DateFormat.is24HourFormat(this))) { done() }
+            "status" -> speaker.say(LiveLine.status(live)) { done() }
+            else -> {
+                speaker.say(LiveLine.text(live)) // phone-local: spoken while the map is fetched
+                map(verbose = false) { listenForMore() }
+            }
+        }
+    }
+
+    /** Fetch, cache on success, and speak fresh, aged or nothing. */
+    private fun map(verbose: Boolean, then: () -> Unit) {
+        val client = MapClient(prefs)
+        net.execute {
+            val r = client.get(verbose)
+            if (r.map != null) cache.save(verbose, r.map)
+            val words = MapSpeech.words(r.fetch, r.map, cache.load(verbose), ZonedDateTime.now(),
+                DateFormat.is24HourFormat(this), verbose)
+            main.post { if (busy) speaker.say(words) { then() } }
+        }
+    }
+
+    private fun listenForMore() {
+        window.listen(onElaborate = { map(verbose = true) { done() } }, onClosed = { done() })
+    }
+
+    private fun done() {
+        busy = false
+        finish()
+    }
+}
