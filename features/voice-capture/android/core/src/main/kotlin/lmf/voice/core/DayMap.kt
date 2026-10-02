@@ -38,8 +38,8 @@ object LiveLine {
 /** A map as the cockpit served it: its text and when the cockpit built it (ISO-8601 with offset). */
 data class MapText(val text: String, val generatedAt: String)
 
-/** How the fetch went. REFUSED = the cockpit answered 401: the login is wrong. */
-enum class Fetch { OK, UNREACHABLE, REFUSED }
+/** How the fetch went. REFUSED = the cockpit answered 401. UNCONFIGURED = no cockpit address is set. */
+enum class Fetch { OK, UNREACHABLE, REFUSED, UNCONFIGURED }
 
 /** A cached map is always spoken with its age first, and never refused for being old. */
 object MapPhrasing {
@@ -70,7 +70,13 @@ object MapPhrasing {
 object MapSpeech {
     fun words(fetch: Fetch, fresh: MapText?, cached: MapText?, now: ZonedDateTime, clock24: Boolean, verbose: Boolean): String {
         if (fetch == Fetch.OK && fresh != null) return fresh.text
-        val prefix = if (fetch == Fetch.REFUSED) "The cockpit refused the login. " else ""
+        // A missing setting is named as one: "the host hasn't answered" would send the operator to the wrong fix.
+        if (fetch == Fetch.UNCONFIGURED && cached == null) return "No cockpit address is set; add it in Voice capture's settings."
+        val prefix = when (fetch) {
+            Fetch.REFUSED -> "The cockpit refused the login. "
+            Fetch.UNCONFIGURED -> "No cockpit address is set. "
+            else -> ""
+        }
         val body = when {
             cached != null -> MapPhrasing.aged(cached.text, cached.generatedAt, now, clock24)
             verbose -> "No longer version cached."

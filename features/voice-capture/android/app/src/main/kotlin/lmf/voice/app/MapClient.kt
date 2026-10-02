@@ -14,7 +14,7 @@ class MapClient(private val prefs: Prefs) {
     data class Result(val fetch: Fetch, val map: MapText?)
 
     fun get(verbose: Boolean): Result {
-        val base = prefs.cockpitUrl.ifEmpty { return Result(Fetch.UNREACHABLE, null) }
+        val base = prefs.cockpitUrl.ifEmpty { return Result(Fetch.UNCONFIGURED, null) }
         val conn = try {
             URL("$base/api/map?detail=${if (verbose) "verbose" else "brief"}").openConnection() as HttpURLConnection
         } catch (e: IOException) {

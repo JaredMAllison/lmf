@@ -137,4 +137,12 @@ class DayMapTest {
         assertFalse(ElaborateGate.mayListen(null, micGranted = false, recognizerAvailable = true))
         assertFalse(ElaborateGate.mayListen(null, micGranted = true, recognizerAvailable = false))
     }
+
+    @Test fun `no cockpit address is said as a missing setting, not as a host that didn't answer`() {
+        // Device test 2026-10-01: an empty URL was spoken as "the host hasn't answered".
+        assertEquals("No cockpit address is set. From 7:40 this morning: Old.",
+            MapSpeech.words(Fetch.UNCONFIGURED, null, cached, now, clock24 = false, verbose = false))
+        assertEquals("No cockpit address is set; add it in Voice capture's settings.",
+            MapSpeech.words(Fetch.UNCONFIGURED, null, null, now, clock24 = false, verbose = false))
+    }
 }
