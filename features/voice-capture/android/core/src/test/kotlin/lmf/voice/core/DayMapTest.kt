@@ -16,14 +16,20 @@ class DayMapTest {
     // --- the live line: the phone's own first sentence ---
 
     @Test fun `live line says the mode and the place`() {
-        assertEquals("Passive, home.", LiveLine.text(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
+        assertEquals("Mode is Passive, home.", LiveLine.text(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
     }
 
     @Test fun `backlog and kept-aside are said only when there are some`() {
-        assertEquals("Passive, away. 3 segments waiting to sync. 1 kept aside.",
+        assertEquals("Mode is Passive, away. 3 segments waiting to sync. 1 segment kept aside.",
             LiveLine.text(LiveStatus(passive, atHome = false, waiting = 3, keptAside = 1)))
-        assertEquals("Passive, home. 1 segment waiting to sync.",
+        assertEquals("Mode is Passive, home. 1 segment waiting to sync.",
             LiveLine.text(LiveStatus(passive, atHome = true, waiting = 1, keptAside = 0)))
+    }
+
+    @Test fun `several kept-aside segments are counted in the plural`() {
+        // Operator, 2026-10-01: "Mode is _. _ [segments] kept aside."
+        assertEquals("Mode is Off, home. 2 segments kept aside.",
+            LiveLine.text(LiveStatus(ModeMachine.boot(0), atHome = true, waiting = 0, keptAside = 2)))
     }
 
     @Test fun `an agent that isn't running is said, not hidden`() {
@@ -31,7 +37,7 @@ class DayMapTest {
     }
 
     @Test fun `status adds the declared mic`() {
-        assertEquals("Passive, home. Throat mic.", LiveLine.status(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
+        assertEquals("Mode is Passive, home. Throat mic.", LiveLine.status(LiveStatus(passive, atHome = true, waiting = 0, keptAside = 0)))
         assertEquals("Voice capture isn't running.", LiveLine.status(LiveStatus(null, atHome = true, waiting = 0, keptAside = 0)))
     }
 

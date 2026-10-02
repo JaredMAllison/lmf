@@ -22,9 +22,10 @@ object LiveLine {
     fun text(s: LiveStatus): String {
         val st = s.state ?: return "Voice capture isn't running."
         val mode = st.mode.name.lowercase().replaceFirstChar { it.uppercase() }
-        val parts = mutableListOf("$mode, ${if (s.atHome) "home" else "away"}.")
+        // Wording: operator, 2026-10-01 ("Mode is _. _ [segments] kept aside.").
+        val parts = mutableListOf("Mode is $mode, ${if (s.atHome) "home" else "away"}.")
         if (s.waiting > 0) parts += "${s.waiting} ${if (s.waiting == 1) "segment" else "segments"} waiting to sync."
-        if (s.keptAside > 0) parts += "${s.keptAside} kept aside."
+        if (s.keptAside > 0) parts += "${s.keptAside} ${if (s.keptAside == 1) "segment" else "segments"} kept aside."
         return parts.joinToString(" ")
     }
 
