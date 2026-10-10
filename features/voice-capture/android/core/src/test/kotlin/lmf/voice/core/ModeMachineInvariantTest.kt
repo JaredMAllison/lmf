@@ -19,12 +19,17 @@ class ModeMachineInvariantTest {
         Config(true, true, consent), Config(true, true, setOf(MicType.THROAT)),
     )
 
+    /** Every enabled-flag and consent-set combination, drawn per step so consent changes mid-sequence. */
+    private val allConfigs = listOf(true, false).flatMap { p -> listOf(true, false).flatMap { a ->
+        listOf(emptySet(), setOf(MicType.OPEN), setOf(MicType.THROAT), consent).map { Config(p, a, it) } } }
+
     private fun inputs(at: Long): List<Input> = listOf(
         Input.Toggle(at),
         Input.Select(Mode.OFF, at), Input.Select(Mode.PASSIVE, at), Input.Select(Mode.ACTIVE, at),
         Input.Tick(at), Input.Attached(at), Input.Detached(at),
         Input.Declare(MicType.THROAT, true, at), Input.Declare(MicType.THROAT, false, at),
         Input.Declare(MicType.OPEN, true, at), Input.Declare(MicType.UNKNOWN, true, at),
+        Input.Declare(MicType.OPEN, false, at), Input.CaptureFailed(at),
     )
 
     private fun operatorRaise(prev: ModeState, i: Input) = when (i) {
@@ -45,6 +50,13 @@ class ModeMachineInvariantTest {
             if (next.setBy != SetBy.RESTORE || prev.suspended != next.mode || restored.singleOrNull()?.mode != next.mode) {
                 fail("$i raised $prev to ${next.mode}")
             }
+        }
+        // 1a. A declaration without Passive never raises, and any declaration clears a suspension
+        //     (FR-036). (A no-op declare, with nothing attached, may coincide with a restore that
+        //     conditions allow, as a Tick would.)
+        if (i is Input.Declare && prev.mode == Mode.OFF && prev.externalAttached && i.mic != MicType.UNKNOWN) {
+            if (!i.andPassive) assertEquals(Mode.OFF, next.mode, "declare raised: $prev")
+            assertNull(next.suspended, "declare left a suspension: $next")
         }
         if (restored.isNotEmpty()) assertEquals(prev.suspended, restored.single().mode, "restored something never suspended")
         // 1b. Only a guard Off suspends; an operator Off or a mic change never leaves a suspension.
@@ -93,14 +105,26 @@ class ModeMachineInvariantTest {
         }
     }
 
+    @Test fun `every sequence of two steps with the config changing between them`() {
+        fun walk(s: ModeState, cap: Boolean, depth: Int) {
+            if (depth == 2) return
+            for (cfg in allConfigs) for (i in inputs(depth + 1L)) for (c in conditions) {
+                val (n, nc) = check(s, i, c, cfg, cap)
+                walk(n, nc, depth + 1)
+            }
+        }
+        walk(ModeMachine.boot(0), false, 0)
+        walk(ModeMachine.boot(0, externalAttached = true), false, 0)
+    }
+
     @Test fun `long random sequences`() {
         val rnd = Random(20260929)
         repeat(20_000) {
-            val cfg = configs.random(rnd)
             var s = ModeMachine.boot(0, externalAttached = rnd.nextBoolean())
             var cap = false
             for (step in 1..30) {
-                val r = check(s, inputs(step.toLong()).random(rnd), conditions.random(rnd), cfg, cap)
+                // The config is drawn per step: consent and enabled flags change under a running mode.
+                val r = check(s, inputs(step.toLong()).random(rnd), conditions.random(rnd), allConfigs.random(rnd), cap)
                 s = r.first; cap = r.second
             }
         }

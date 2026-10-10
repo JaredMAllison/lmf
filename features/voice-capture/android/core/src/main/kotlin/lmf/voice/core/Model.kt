@@ -17,10 +17,14 @@ enum class OffCause(val message: String) {
     AWAY_FROM_HOME("Off: the base isn't answering, so the open mic isn't allowed."),
     UNKNOWN_MIC("Off: the mic isn't declared, so it counts as an open mic, and the base isn't answering."),
     MIC_DETACHED("Off: the mic was unplugged."),
-    MIC_ATTACHED("Off: a new mic was plugged in. Declare it to resume."),
+    MIC_ATTACHED("Off: a new mic was plugged in. Declare it from the prompt."),
     STORAGE_FULL("Off: phone storage is full."),
     DISABLED("Off: that mode is not enabled for this instance."),
     MIC_NOT_CONSENTED("Off: Passive isn't allowed on this mic. Allow it in Settings."),
+    /** FR-011 + FR-037: an undeclared mic counts as open and the open mic has no consent. Not a settings problem. */
+    MIC_UNDECLARED("Off: the mic isn't declared, so it counts as an open mic, which isn't allowed here. Declare it from the prompt."),
+    /** The platform could not open or keep the mic; the alert carries the specific reason. */
+    CAPTURE_FAILED("Off: recording failed. See the alert."),
 }
 
 data class ModeState(

@@ -46,9 +46,11 @@ class GuardTest {
     @Test fun `passive on a mic type with no consent is refused, for each mic`() {
         // FR-037: the consent set defaults to empty.
         val none = Config(passiveEnabled = true)
-        for (mic in MicType.entries) {
+        for (mic in listOf(MicType.OPEN, MicType.THROAT)) {
             assertEquals(OffCause.MIC_NOT_CONSENTED, Guard.refusal(Mode.PASSIVE, mic, home, none), "$mic")
         }
+        // An undeclared mic is told to declare, not sent to the open-mic switch.
+        assertEquals(OffCause.MIC_UNDECLARED, Guard.refusal(Mode.PASSIVE, MicType.UNKNOWN, home, none))
     }
 
     @Test fun `passive on a consented mic type is allowed, for each mic`() {
@@ -60,7 +62,7 @@ class GuardTest {
     @Test fun `unknown is refused when only the throat mic is consented`() {
         // FR-011: UNKNOWN counts as OPEN, so throat consent does not cover it.
         val throatOnly = on.copy(consentedMics = setOf(MicType.THROAT))
-        assertEquals(OffCause.MIC_NOT_CONSENTED, Guard.refusal(Mode.PASSIVE, MicType.UNKNOWN, home, throatOnly))
+        assertEquals(OffCause.MIC_UNDECLARED, Guard.refusal(Mode.PASSIVE, MicType.UNKNOWN, home, throatOnly))
         assertNull(Guard.refusal(Mode.PASSIVE, MicType.THROAT, home, throatOnly))
     }
 
@@ -77,7 +79,7 @@ class GuardTest {
         val none = Config(passiveEnabled = true)
         assertEquals(OffCause.MIC_NOT_CONSENTED, Guard.refusal(Mode.PASSIVE, MicType.OPEN, home.copy(storageOk = false), none))
         assertEquals(OffCause.MIC_NOT_CONSENTED, Guard.refusal(Mode.PASSIVE, MicType.OPEN, away, none))
-        assertEquals(OffCause.MIC_NOT_CONSENTED, Guard.refusal(Mode.PASSIVE, MicType.UNKNOWN, away, none))
+        assertEquals(OffCause.MIC_UNDECLARED, Guard.refusal(Mode.PASSIVE, MicType.UNKNOWN, away, none))
     }
 
     @Test fun `active is unaffected by the passive consent set`() {

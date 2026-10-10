@@ -21,6 +21,9 @@ sealed interface Input {
 
     /** The operator says what the attached input is, optionally starting Passive in the same action (FR-019). */
     data class Declare(val mic: MicType, val andPassive: Boolean, override val atMs: Long) : Input
+
+    /** The platform could not open or keep the mic. It has already alerted the specific reason. */
+    data class CaptureFailed(override val atMs: Long) : Input
 }
 
 /** What the platform layer must do, in list order. Order is part of the contract (FR-018). */
@@ -48,6 +51,7 @@ sealed interface Effect {
                 OffCause.STORAGE_FULL -> "Storage available again" to "a full disk"
                 OffCause.DISABLED -> "Re-enabled" to "the setting"
                 OffCause.MIC_NOT_CONSENTED -> "Consent given" to "the mic consent setting"
+                OffCause.MIC_UNDECLARED -> "Open mic allowed" to "the mic consent setting"
                 // Say what the phone observed, not a guess at why: it can't tell leaving home from the base going down.
                 else -> "Base answering again" to "the base not answering (counts as away)"
             }
@@ -103,12 +107,13 @@ object ModeMachine {
             is Input.Attached -> attached(s, input.atMs)
             is Input.Detached -> detached(s, input.atMs)
             is Input.Declare -> declare(s, input, c, cfg)
+            is Input.CaptureFailed -> captureFailed(s, input.atMs)
         }
         return restoreSuspended(enforceGuard(t, c, cfg, input.atMs), c, cfg, input.atMs)
     }
 
     /** The guard Offs that suspend a choice rather than cancel it (wearable-adr-012). */
-    private val SUSPENDING = setOf(OffCause.AWAY_FROM_HOME, OffCause.UNKNOWN_MIC, OffCause.STORAGE_FULL, OffCause.DISABLED, OffCause.MIC_NOT_CONSENTED)
+    private val SUSPENDING = setOf(OffCause.AWAY_FROM_HOME, OffCause.UNKNOWN_MIC, OffCause.STORAGE_FULL, OffCause.DISABLED, OffCause.MIC_NOT_CONSENTED, OffCause.MIC_UNDECLARED)
 
     /**
      * lmf-adr-031: when the constraint that suspended the operator's choice lifts, the choice comes
@@ -205,12 +210,24 @@ object ModeMachine {
     }
 
     /**
+     * The mic stopped delivering. Off with its own cause, so the display says why. No announce:
+     * the platform already alerted the specific reason, and an announce would replace it.
+     */
+    private fun captureFailed(s: ModeState, atMs: Long): Transition {
+        if (s.mode == Mode.OFF) return Transition(s, NONE)
+        val off = s.copy(mode = Mode.OFF, setBy = SetBy.GUARD, cause = OffCause.CAPTURE_FAILED, suspended = null, atMs = atMs)
+        return Transition(off, listOf(Effect.StopCapture, Effect.SealSegment))
+    }
+
+    /**
      * Identity is declared, never inferred (FR-017). Only an attached external input can be
-     * declared, only while Off, and only as a known type.
+     * declared, only while Off, and only as a known type. A declaration is the operator's act
+     * and a mic change, so it clears any suspension (FR-036, lmf-adr-031 rule 5): without
+     * Passive it never raises the mode.
      */
     private fun declare(s: ModeState, d: Input.Declare, c: Conditions, cfg: Config): Transition {
         if (!s.externalAttached || s.mode != Mode.OFF || d.mic == MicType.UNKNOWN) return Transition(s, NONE)
-        val declared = s.copy(mic = d.mic, atMs = d.atMs)
+        val declared = s.copy(mic = d.mic, setBy = SetBy.OPERATOR, cause = OffCause.OPERATOR, suspended = null, atMs = d.atMs)
         return if (d.andPassive) select(declared, Mode.PASSIVE, c, cfg, d.atMs) else Transition(declared, NONE)
     }
 }

@@ -38,6 +38,9 @@ class AgentController(
     /** The operator says what the attached input is, optionally starting Passive in the same action (FR-019). */
     fun declare(mic: MicType, andPassive: Boolean, nowMs: Long) = apply(Input.Declare(mic, andPassive, nowMs), nowMs)
 
+    /** The platform could not open or keep the mic (SC-003); it has already alerted why. */
+    fun captureFailed(nowMs: Long) = apply(Input.CaptureFailed(nowMs), nowMs)
+
     /** The periodic guard check. The service calls it every 5 s. */
     fun tick(nowMs: Long, storageOk: Boolean) {
         this.storageOk = storageOk

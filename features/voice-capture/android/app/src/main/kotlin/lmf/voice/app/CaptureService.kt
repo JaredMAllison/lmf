@@ -22,11 +22,14 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.io.File
 import lmf.voice.core.AgentController
 import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
+import lmf.voice.core.FrameRoute
 import lmf.voice.core.FrameTee
 import lmf.voice.core.HomeTracker
 import lmf.voice.core.InputKind
@@ -35,6 +38,7 @@ import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
+import lmf.voice.core.frameRoute
 
 /**
  * The capture agent. A microphone-type foreground service that owns the mode machine on one
@@ -48,6 +52,7 @@ class CaptureService : Service(), EffectSink {
         const val ACTION_TOGGLE = "lmf.voice.TOGGLE"
         const val ACTION_STOP = "lmf.voice.STOP"
         const val ACTION_DECLARE = "lmf.voice.DECLARE"
+        const val ACTION_PROMPT_DECLARE = "lmf.voice.PROMPT_DECLARE"
         private const val NOTE_ONGOING = 1
         private const val NOTE_ALERT = 2
         private const val NOTE_KEPT = 3 // its own slot, so other alerts can't overwrite it
@@ -62,6 +67,9 @@ class CaptureService : Service(), EffectSink {
         private const val FRAME_SAMPLES = 320 // 20 ms
         private const val MIN_FREE_BYTES = 200L * 1024 * 1024
         private const val WAKE_LEASE_MS = 10 * 60_000L
+        private const val TEARDOWN_WAIT_MS = 2_000L
+        private const val SWITCHED_MIC = "Recording stopped: the phone switched to a different mic."
+        private const val ROUTE_UNCONFIRMED = "Recording stopped: the phone never confirmed which mic it was using."
 
         /** Whether the phone is home, as of the last state change. Written on the agent thread. */
         @Volatile private var atHome = false
@@ -101,6 +109,10 @@ class CaptureService : Service(), EffectSink {
     private var captureThread: Thread? = null
     private var captureGen = 0 // agent thread only: which capture a delayed reroute check belongs to
     private var pinnedId: Int? = null // agent thread only: the input the live capture is pinned to
+    // Agent thread only. Set by ACTION_STOP and by teardown: no toggle, declare or capture start after it.
+    private var stopping = false
+    // Agent thread only: the declare prompt is showing, so the same attach doesn't post it twice.
+    private var declarePrompted = false
     private lateinit var writer: OpusSegmentWriter
     private lateinit var sync: SegmentSync
 
@@ -146,14 +158,21 @@ class CaptureService : Service(), EffectSink {
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
                 agent.post(syncLoop)
-                // An input already plugged in at start still needs declaring (FR-017, FR-019).
-                agent.post { if (externalInputPresent()) promptDeclare() }
+                // An input already plugged in at start still needs declaring (FR-017, FR-019). Read
+                // from the controller, the one place that knows it is undeclared; the flag stops a
+                // second prompt if the device callback's first attach lands too.
+                agent.post { controller.state.let { if (it.externalAttached && it.mic == MicType.UNKNOWN) promptDeclare() } }
                 // Registered here on the main thread, as onDestroy unregisters, so a registration
                 // can't land after the unregister. Callbacks run on the agent. Android calls
                 // onAudioDevicesAdded once with every current device; a repeat attach is ignored.
                 getSystemService(AudioManager::class.java).registerAudioDeviceCallback(deviceWatch, agent)
             }
-            ACTION_TOGGLE -> agent.post { controller.toggle(now()) }
+            // A button left over from an earlier run must not raise a mode without the foreground
+            // service: ignore it and stop again, as for a stale declare.
+            ACTION_TOGGLE -> if (started) agent.post { if (!stopping) controller.toggle(now()) } else {
+                Log.i(TAG, "toggle ignored: agent not started")
+                stopSelf()
+            }
             ACTION_DECLARE -> if (started) intent?.let(::declareFrom) else {
                 // A prompt left over from an earlier run: the agent isn't running, so declaring
                 // here would record without the foreground service. Drop it and stop again.
@@ -161,7 +180,18 @@ class CaptureService : Service(), EffectSink {
                 getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
                 stopSelf()
             }
+            // The ongoing notification's "Declare mic", for a prompt that was dismissed.
+            ACTION_PROMPT_DECLARE -> if (started) agent.post {
+                val s = controller.state
+                if (!stopping && s.externalAttached && s.mic == MicType.UNKNOWN) promptDeclare(force = true)
+            } else {
+                Log.i(TAG, "declare prompt ignored: agent not started")
+                stopSelf()
+            }
             ACTION_STOP -> agent.post {
+                // Set first: a toggle or declare queued behind this must not start capture on a
+                // service that is going away.
+                stopping = true
                 if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -175,7 +205,18 @@ class CaptureService : Service(), EffectSink {
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(deviceWatch)
         agent.removeCallbacksAndMessages(null)
         getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE) // nothing left to answer it
-        stopCapture()
+        // Capture state belongs to the agent thread, so tear it down there, and mark it stopping
+        // so nothing queued can start a capture after this. Bounded, so a stuck agent can't hang
+        // the main thread; stopCapture's own join is 1 s.
+        val done = CountDownLatch(1)
+        val posted = agent.post {
+            stopping = true
+            stopCapture()
+            done.countDown()
+        }
+        if (!posted || !done.await(TEARDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            Log.w(TAG, "teardown: agent did not finish within $TEARDOWN_WAIT_MS ms")
+        }
         if (wakeLock.isHeld) wakeLock.release()
         current = null
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
@@ -217,10 +258,18 @@ class CaptureService : Service(), EffectSink {
         if (mic == null || mic == MicType.UNKNOWN) return
         val passive = intent.getBooleanExtra("passive", false)
         agent.post {
+            if (stopping) return@post
+            // The core ignores a declaration while recording. Say so, and keep the prompt so it
+            // can be answered after switching Off, rather than dropping the tap silently.
+            if (controller.state.mode != Mode.OFF) {
+                Log.i(TAG, "declare refused: mode=${controller.state.mode} is running")
+                alert("Switch Off first, then declare.")
+                return@post
+            }
             Log.i(TAG, "declare: mic=$mic passive=$passive")
             controller.declare(mic, passive, now())
+            cancelDeclarePrompt()
         }
-        getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
     }
 
     private val tickLoop = object : Runnable {
@@ -267,11 +316,15 @@ class CaptureService : Service(), EffectSink {
         when (effect) {
             // If the mic can't open, the mode must not keep claiming to record (SC-003). Posted,
             // not called, because we are inside the controller's effect loop.
-            is Effect.StartCapture -> if (!startCapture(effect.mic)) agent.post { controller.select(Mode.OFF, now()) }
+            is Effect.StartCapture -> when {
+                // The service is going away: open nothing. Its state goes with it.
+                stopping -> Log.i(TAG, "start ignored: stopping")
+                !startCapture(effect.mic) -> agent.post { controller.captureFailed(now()) }
+            }
             Effect.StopCapture -> stopCapture()
             Effect.SealSegment -> writer.seal() // always after StopCapture, so the capture thread is gone
             Effect.PromptDeclare -> promptDeclare()
-            Effect.RevokeIdentity -> getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
+            Effect.RevokeIdentity -> cancelDeclarePrompt()
             is Effect.Announce -> alert(effect.cause.message)
             is Effect.Refused -> alert(effect.message)
             // lmf-adr-031 rule 7: a restore is always disclosed — what came back, chosen when, paused by what.
@@ -283,7 +336,8 @@ class CaptureService : Service(), EffectSink {
         current = state
         Companion.atHome = atHome
         val nm = getSystemService(NotificationManager::class.java)
-        nm.notify(NOTE_ONGOING, ongoing(ModeDisplay.title(state), ModeDisplay.detail(state, atHome) + backlog()))
+        val undeclared = state.externalAttached && state.mic == MicType.UNKNOWN
+        nm.notify(NOTE_ONGOING, ongoing(ModeDisplay.title(state), ModeDisplay.detail(state, atHome) + backlog(), declareAction = undeclared))
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
     }
 
@@ -294,10 +348,13 @@ class CaptureService : Service(), EffectSink {
         return (if (waiting > 0) " · $waiting waiting to sync" else "") + (if (kept > 0) " · $kept kept aside" else "")
     }
 
-    /** Capture failed after it started: say so, and go Off so the display matches reality (SC-003). */
+    /**
+     * Capture failed after it started: say so, and go Off so the display matches reality (SC-003).
+     * The display's Off says "recording failed"; this alert says why. A no-op in the core if Off.
+     */
     private fun captureFailed(message: String) {
         alert(message)
-        if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
+        controller.captureFailed(now())
     }
 
     // --- Capture --------------------------------------------------------------------------------
@@ -312,7 +369,15 @@ class CaptureService : Service(), EffectSink {
     private fun startCapture(mic: MicType): Boolean {
         val state = controller.state
         val wanted = if (state.externalAttached) InputKind.EXTERNAL else InputKind.BUILT_IN
-        val input = inputs().firstOrNull { inputKind(it) == wanted }
+        val candidates = inputs().filter { inputKind(it) == wanted }
+        // The declaration names one external mic. With two plugged in there is no telling which
+        // one it was, so record from neither.
+        if (wanted == InputKind.EXTERNAL && candidates.size > 1) {
+            Log.i(TAG, "pin: refused, ${candidates.size} external inputs present (ids=${candidates.map { it.id }})")
+            alert("Can't record: more than one external mic is plugged in. Unplug one.")
+            return false
+        }
+        val input = candidates.firstOrNull()
         Log.i(TAG, "pin: want=$wanted found id=${input?.id} type=${input?.type} mic=$mic mode=${state.mode}")
         if (input == null) {
             alert("Can't record: the mic is unavailable. Recording is Off.")
@@ -353,15 +418,15 @@ class CaptureService : Service(), EffectSink {
         // Unplugging reroutes a live recording to another mic without asking. The flag stops
         // frames reaching the file at once. The device callback's detach normally follows and
         // turns capture Off with the spec's reason (FR-018); if it hasn't within a second, this
-        // capture fails on its own. Whichever path (listener or frame check) sees it first sets
-        // the flag; the delayed check is scheduled once.
+        // capture fails on its own with [message]. Whichever path (listener or frame check) sees
+        // it first sets the flag; the delayed check is scheduled once.
         val rerouted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val reroute = {
+        val reroute = { message: String ->
             if (rerouted.compareAndSet(false, true)) {
                 agent.postDelayed({
                     if (captureGen == gen && captureThread != null) {
-                        Log.i(TAG, "reroute: no detach within ${REROUTE_GRACE_MS} ms, failing capture")
-                        captureFailed("Recording stopped: the phone switched to a different mic.")
+                        Log.i(TAG, "reroute: capture still live after ${REROUTE_GRACE_MS} ms, failing it")
+                        captureFailed(message)
                     }
                 }, REROUTE_GRACE_MS)
             }
@@ -370,7 +435,7 @@ class CaptureService : Service(), EffectSink {
             val routed = r.routedDevice ?: return@OnRoutingChangedListener
             val allowed = routed.id == pin
             Log.i(TAG, "route: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} pinned=$pin allowed=$allowed")
-            if (!allowed) reroute()
+            if (!allowed) reroute(SWITCHED_MIC)
         }
         record.addOnRoutingChangedListener(onRoute, agent)
         tee = t
@@ -381,7 +446,7 @@ class CaptureService : Service(), EffectSink {
             try {
                 record.startRecording()
                 val routed = record.routedDevice
-                if (routed != null && routed.id != pin) {
+                if (frameRoute(pin, routed?.id, framesSoFar = 0, routeSeen = false) != FrameRoute.ALLOWED) {
                     rerouted.set(true)
                     Log.i(TAG, "route at start: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} not pinned $pin")
                     agent.post { captureFailed("Recording stopped: the phone would not route to that mic.") }
@@ -390,6 +455,7 @@ class CaptureService : Service(), EffectSink {
                 } else {
                     val frame = ShortArray(FRAME_SAMPLES)
                     var routeSeen = routed != null
+                    var frames = 0
                     while (!Thread.currentThread().isInterrupted) {
                         val n = record.read(frame, 0, FRAME_SAMPLES)
                         if (n < 0) {
@@ -397,15 +463,18 @@ class CaptureService : Service(), EffectSink {
                             break
                         }
                         // The listener runs on the agent, so it can lag the reroute. Check every
-                        // frame too: no frame from another input reaches the file (SC-007).
+                        // frame too, before it is written: no frame from another input reaches
+                        // the file, and a route never reported fails closed (SC-007).
                         val cur = record.routedDevice
+                        val verdict = frameRoute(pin, cur?.id, frames, routeSeen)
                         if (cur != null) routeSeen = true
-                        if ((cur == null && routeSeen) || (cur != null && cur.id != pin)) {
-                            Log.i(TAG, "frame check: routed id=${cur?.id}, pinned $pin")
-                            reroute()
+                        if (verdict != FrameRoute.ALLOWED) {
+                            Log.i(TAG, "frame check: $verdict routed id=${cur?.id}, pinned $pin, frame $frames")
+                            reroute(if (verdict == FrameRoute.NEVER_CONFIRMED) ROUTE_UNCONFIRMED else SWITCHED_MIC)
                         }
                         if (rerouted.get()) break
                         if (n > 0) t.push(frame.copyOf(n))
+                        frames++
                     }
                 }
             } catch (e: Exception) {
@@ -439,12 +508,13 @@ class CaptureService : Service(), EffectSink {
 
     // --- Notifications ----------------------------------------------------------------------------
 
-    private fun ongoing(title: String, text: String): Notification {
+    /** [declareAction]: an external mic is attached but undeclared, so offer to show the prompt again. */
+    private fun ongoing(title: String, text: String, declareAction: Boolean = false): Notification {
         val toggle = PendingIntent.getService(this, 0,
             Intent(this, CaptureService::class.java).setAction(ACTION_TOGGLE), PendingIntent.FLAG_IMMUTABLE)
         val open = PendingIntent.getActivity(this, 0,
             Intent(this, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, "mode")
+        val builder = Notification.Builder(this, "mode")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle(title)
             .setContentText(text)
@@ -452,11 +522,24 @@ class CaptureService : Service(), EffectSink {
             .setVisibility(Notification.VISIBILITY_PUBLIC) // visible on the lock screen (FR-003)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Toggle", toggle).build())
-            .build()
+        if (declareAction) {
+            val prompt = PendingIntent.getService(this, 1,
+                Intent(this, CaptureService::class.java).setAction(ACTION_PROMPT_DECLARE), PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(null, "Declare mic", prompt).build())
+        }
+        return builder.build()
     }
 
-    /** "What is it?" for a newly plugged-in input. Recording stays Off until it is answered (FR-019). */
-    private fun promptDeclare() {
+    /**
+     * "What is it?" for a newly plugged-in input. Recording stays Off until it is answered (FR-019).
+     * Agent thread. Posted once per attach unless [force]d by the "Declare mic" action.
+     */
+    private fun promptDeclare(force: Boolean = false) {
+        if (declarePrompted && !force) {
+            Log.i(TAG, "prompt: declare already showing")
+            return
+        }
+        declarePrompted = true
         Log.i(TAG, "prompt: declare")
         fun answer(label: String, mic: MicType, passive: Boolean, requestCode: Int): Notification.Action {
             val pi = PendingIntent.getService(this, requestCode,
@@ -475,6 +558,12 @@ class CaptureService : Service(), EffectSink {
                 .addAction(answer("Throat mic", MicType.THROAT, false, 12))
                 .addAction(answer("Open mic", MicType.OPEN, false, 13))
                 .build())
+    }
+
+    /** Agent thread: the prompt is answered or its mic is gone. */
+    private fun cancelDeclarePrompt() {
+        declarePrompted = false
+        getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
     }
 
     private fun keptAlert(text: String) = alert(text, NOTE_KEPT)
