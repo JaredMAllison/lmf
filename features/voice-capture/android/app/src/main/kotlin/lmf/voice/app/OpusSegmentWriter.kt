@@ -66,9 +66,10 @@ class OpusSegmentWriter(
     /**
      * Start a segment. Throws if this phone has no Opus encoder; the caller treats that as "can't record".
      * [startWallMs]: the wall-clock start the id encodes; an utterance passes its press time.
+     * Returns the new segment's id.
      */
     @Synchronized
-    fun open(mic: MicType, mode: Mode, declared: Boolean, startWallMs: Long = System.currentTimeMillis()) {
+    fun open(mic: MicType, mode: Mode, declared: Boolean, startWallMs: Long = System.currentTimeMillis()): String {
         check(open == null) { "a segment is already open" }
         dir.mkdirs()
         val start = startWallMs
@@ -89,6 +90,7 @@ class OpusSegmentWriter(
         }
         open = Open(id, start, SystemClock.elapsedRealtime(), mic, mode, declared, codec, muxer, part)
             .also { it.media = MediaSpans(playingAtStart = lastMediaPlaying) }
+        return id
     }
 
     /** One captured frame. Rolls to a new segment every 5 minutes. */

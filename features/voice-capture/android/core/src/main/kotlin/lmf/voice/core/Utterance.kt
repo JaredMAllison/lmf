@@ -7,7 +7,7 @@ object UtterancePolicy {
     const val END_SILENCE_MS = 1_500L
     const val MAX_MS = 30_000L
     const val RECOGNIZE_TIMEOUT_MS = 5_000L
-    /** Mirrors AssistActivity's deadline. */
+    /** Mirrors AssistActivity's deadline: it measures stalls (time since the last [UEvent.Progress]), not length. */
     const val RESPOND_STALL_MS = 20_000L
 }
 
@@ -18,6 +18,8 @@ sealed interface UEvent {
     data class Level(val dbfs: Double, override val atMs: Long) : UEvent
     /** The final recognizer result; null means an error or nothing heard. */
     data class Heard(val text: String?, override val atMs: Long) : UEvent
+    /** The reply is still moving (a spoken item started): re-arms the RESPONDING stall clock. */
+    data class Progress(override val atMs: Long) : UEvent
     /** The reply finished being spoken. */
     data class Spoken(override val atMs: Long) : UEvent
     data class Tick(override val atMs: Long) : UEvent
@@ -96,6 +98,8 @@ class UtteranceSession {
         // Barge-in (FR-032): stop at once and start nothing.
         e is UEvent.Press -> { phase = Phase.IDLE; listOf(UEffect.StopSpeaking) }
         e is UEvent.Spoken -> { phase = Phase.IDLE; NONE }
+        // Entering RESPONDING counts as progress (enteredMs); each spoken item re-arms it.
+        e is UEvent.Progress -> { enteredMs = e.atMs; NONE }
         e is UEvent.Tick && e.atMs - enteredMs >= UtterancePolicy.RESPOND_STALL_MS -> { phase = Phase.IDLE; listOf(UEffect.StopSpeaking) }
         else -> NONE
     }

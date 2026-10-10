@@ -1,5 +1,6 @@
 package lmf.voice.app
 
+import android.util.Log
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,18 +33,27 @@ class UtteranceSync(
         return file
     }
 
+    /**
+     * Refused files that could not be moved aside. Kept in the queue, but not re-sent or re-alerted
+     * for the rest of this run: one alert, not one every 30 s.
+     */
+    private val unmovable = mutableSetOf<String>()
+
     /** One attempt for one queued file; acts on the outcome (delete, keep, or move aside). */
     fun send(file: File, onQuarantine: (String, String) -> Unit): SendOutcome {
         val id = UtteranceFiles.idOf(file.name) ?: return SendOutcome.Kept
         val base = baseUrl().ifEmpty { return SendOutcome.Kept }
-        val (status, body) = post("$base/utterance", file.readBytes())
+        val (status, body) = post("$base/utterance", file)
         val outcome = UtteranceSend.decide(status, body)
         when (outcome) {
             is SendOutcome.Delivered -> file.delete()
             SendOutcome.Kept -> {}
             is SendOutcome.Quarantined -> {
                 quarantine.mkdirs()
-                file.renameTo(File(quarantine, UtteranceFiles.quarantined(id)))
+                if (!file.renameTo(File(quarantine, UtteranceFiles.quarantined(id)))) {
+                    Log.w(TAG, "utterance $id: refused, and could not be moved aside; kept in the queue")
+                    unmovable += id
+                }
                 onQuarantine(id, outcome.reason)
             }
         }
@@ -54,6 +64,7 @@ class UtteranceSync(
     fun runOnce(onQuarantine: (String, String) -> Unit) {
         if (baseUrl().isEmpty()) return
         for (file in queued()) {
+            if (UtteranceFiles.idOf(file.name) in unmovable) continue
             if (send(file, onQuarantine) == SendOutcome.Kept) return
         }
     }
@@ -63,12 +74,19 @@ class UtteranceSync(
     private fun queued(): List<File> =
         dir.listFiles { f -> UtteranceFiles.idOf(f.name) != null }?.sortedBy { it.name } ?: emptyList()
 
-    /** (status, body), or (null, null) with no answer. The body of an error status is not read. */
-    private fun post(url: String, body: ByteArray): Pair<Int?, String?> = try {
+    /**
+     * (status, body), or (null, null) with no answer or an unreadable file. The body of an error
+     * status is not read. Short timeouts: the spoken reply waits on the immediate send.
+     */
+    private fun post(url: String, file: File): Pair<Int?, String?> = try {
+        val body = file.readBytes()
         val c = URL(url).openConnection() as HttpURLConnection
         try {
+            // A redirected POST would come back a GET whose 200 deletes the only copy, and the
+            // token must travel only to the configured base: a 3xx is kept for retry.
+            c.instanceFollowRedirects = false
             c.requestMethod = "POST"; c.doOutput = true
-            c.connectTimeout = 5_000; c.readTimeout = 10_000
+            c.connectTimeout = 3_000; c.readTimeout = 5_000
             c.setFixedLengthStreamingMode(body.size)
             c.setRequestProperty("Authorization", "Bearer ${token()}")
             c.setRequestProperty("Content-Type", "application/json")
@@ -81,4 +99,6 @@ class UtteranceSync(
     } catch (e: Exception) {
         null to null
     }
+
+    private companion object { const val TAG = "VoicePtt" }
 }

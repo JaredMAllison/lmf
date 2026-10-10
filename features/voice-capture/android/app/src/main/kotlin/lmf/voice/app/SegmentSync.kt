@@ -47,6 +47,7 @@ class SegmentSync(private val dir: File, private val baseUrl: () -> String, priv
 
     private fun put(url: String, body: ByteArray, sha: String?): Int? = try {
         val c = URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false // the token goes only to the configured base; a 3xx is retried
         c.requestMethod = "PUT"; c.doOutput = true
         c.connectTimeout = 5_000; c.readTimeout = 30_000
         c.setFixedLengthStreamingMode(body.size)
@@ -58,6 +59,7 @@ class SegmentSync(private val dir: File, private val baseUrl: () -> String, priv
 
     private fun receipt(url: String): Boolean? = try {
         val c = URL(url).openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
         c.connectTimeout = 5_000; c.readTimeout = 10_000
         c.setRequestProperty("Authorization", "Bearer ${token()}")
         val ok = c.responseCode == 200 && c.inputStream.bufferedReader().readText().contains("\"received\": true")

@@ -7,6 +7,7 @@ package lmf.voice.core
  */
 data class UtteranceRecord(val id: String, val atMs: Long, val verb: String, val text: String) {
     init {
+        require(ID.matches(id)) { "id must be a segment id" }
         require(verb in VERBS) { "verb must be one of $VERBS" }
         // The base's own rule: unrecognized carries no text, everything else carries some.
         require(if (verb == "unrecognized") text.isEmpty() else text.isNotBlank()) { "text does not fit verb $verb" }
@@ -18,6 +19,8 @@ data class UtteranceRecord(val id: String, val atMs: Long, val verb: String, val
 
     private companion object {
         val VERBS = setOf("capture", "query", "unmatched", "unrecognized")
+        /** SegmentIds.make's format: the utterance shares its audio segment's id, and names a file. */
+        val ID = Regex("\\d{8}T\\d{6}Z-[0-9a-f]{8}")
 
         /** JSON string escaping. U+2028/2029 are escaped too: legal JSON, but they break JavaScript readers. */
         fun escape(s: String): String = buildString {
@@ -66,7 +69,7 @@ object UtteranceSend {
         200, 201 -> SendOutcome.Delivered(forwarded = body != null && FORWARDED.containsMatchIn(body))
         400 -> SendOutcome.Quarantined("the base refused this utterance as invalid")
         409 -> SendOutcome.Quarantined("the base already holds a different utterance with this id")
-        else -> SendOutcome.Kept // 401 included: a token problem is fixable, never lose the line over it
+        else -> SendOutcome.Kept // 3xx (never followed) and 401 included: a token problem is fixable, never lose the line over it
     }
 }
 

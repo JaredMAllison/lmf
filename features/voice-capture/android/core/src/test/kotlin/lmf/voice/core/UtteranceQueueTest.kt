@@ -34,6 +34,17 @@ class UtteranceQueueTest {
         assertFailsWith<IllegalArgumentException> { UtteranceRecord(id, 1, "status", "x") }
     }
 
+    @Test fun `a record needs a real segment id`() {
+        assertFailsWith<IllegalArgumentException> { UtteranceRecord("", 1, "capture", "x") }
+        assertFailsWith<IllegalArgumentException> { UtteranceRecord("../x", 1, "capture", "x") }
+        assertFailsWith<IllegalArgumentException> { UtteranceRecord("20261010T120000Z-0000ABCD", 1, "capture", "x") }
+        UtteranceRecord(SegmentIds.make(1791633600000, 0x1234abcd), 1, "capture", "x")
+    }
+
+    @Test fun `a redirect is kept for retry, never taken as delivered`() {
+        for (code in listOf(301, 302, 303, 307, 308)) assertEquals(SendOutcome.Kept, UtteranceSend.decide(code, null), "$code")
+    }
+
     @Test fun `queue files are named by the utterance id, and a quarantined one cannot clobber its segment's metadata`() {
         assertEquals("$id.json", UtteranceFiles.queued(id))
         assertEquals("$id.utterance.json", UtteranceFiles.quarantined(id))

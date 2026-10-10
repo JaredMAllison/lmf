@@ -58,6 +58,8 @@ class CaptureService : Service(), EffectSink {
         const val ACTION_PROMPT_DECLARE = "lmf.voice.PROMPT_DECLARE"
         /** The ongoing notification's Speak: one push-to-talk press (FR-014). */
         const val ACTION_UTTER = "lmf.voice.UTTER"
+        /** Settings were saved: re-read what push-to-talk claims (FR-016) and refresh the notification. */
+        const val ACTION_SETTINGS = "lmf.voice.SETTINGS"
         private const val NOTE_ONGOING = 1
         private const val NOTE_ALERT = 2
         private const val NOTE_KEPT = 3 // its own slot, so other alerts can't overwrite it
@@ -142,6 +144,7 @@ class CaptureService : Service(), EffectSink {
         agent = Handler(thread.looper)
         speaker = Speaker(this)
         utterances = UtteranceRunner(utteranceHost)
+        speaker.onProgress = { agent.post { utterances.progress() } } // each spoken item re-arms the reply's stall clock
         mediaSession = headsetButton()
         agent.post {
             val external = externalInputPresent()
@@ -168,7 +171,7 @@ class CaptureService : Service(), EffectSink {
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
                 agent.post(syncLoop)
-                claimMediaButtons()
+                syncHeadsetButton()
                 // An input already plugged in at start still needs declaring (FR-017, FR-019). Read
                 // from the controller, the one place that knows it is undeclared; the flag stops a
                 // second prompt if the device callback's first attach lands too.
@@ -197,6 +200,12 @@ class CaptureService : Service(), EffectSink {
                 if (!stopping && s.externalAttached && s.mic == MicType.UNKNOWN) promptDeclare(force = true)
             } else {
                 Log.i(TAG, "declare prompt ignored: agent not started")
+                stopSelf()
+            }
+            ACTION_SETTINGS -> if (started) {
+                syncHeadsetButton()
+                agent.post { controller.let { stateChanged(it.state, it.atHome(now())) } } // the Speak action follows the switch
+            } else {
                 stopSelf()
             }
             ACTION_UTTER -> if (started) {
@@ -452,6 +461,7 @@ class CaptureService : Service(), EffectSink {
     /**
      * The headset button (FR-014). Android gives media buttons to the session that most recently
      * played audio, so this claims "playing" and [claimMediaButtons] plays a moment of silence.
+     * Created inactive: it claims the button only while push-to-talk is enabled ([syncHeadsetButton]).
      * ⚠️ Delivery on the phone is unverified (plan 7, Task 7): every button event is logged under `VoicePtt`.
      */
     private fun headsetButton() = MediaSession(this, "lmf.voice.ptt").apply {
@@ -478,7 +488,20 @@ class CaptureService : Service(), EffectSink {
             .setState(PlaybackState.STATE_PLAYING, 0, 1f)
             .setActions(PlaybackState.ACTION_PLAY_PAUSE)
             .build())
-        isActive = true
+        isActive = false
+    }
+
+    /**
+     * Main thread. The button is claimed only while the agent runs with push-to-talk enabled
+     * (FR-016): turning it on activates the session and plays the silence, turning it off
+     * deactivates it, so the button goes back to whatever media app had it.
+     */
+    private fun syncHeadsetButton() {
+        val on = started && prefs.activeEnabled
+        if (on == mediaSession.isActive) return
+        mediaSession.isActive = on
+        Log.i(PTT, "media session: ${if (on) "active" else "inactive"}")
+        if (on) claimMediaButtons()
     }
 
     /** Main thread, once at start: a moment of silent playback, so this becomes the media-button session. */

@@ -151,6 +151,11 @@ class UtteranceRunner(private val host: Host) {
         mapNet.shutdownNow()
     }
 
+    /** Main → agent: a spoken item started, so the reply is still moving (re-arms the 20 s stall). */
+    fun progress() {
+        if (session.phase == UtteranceSession.Phase.RESPONDING) feed(UEvent.Progress(host.now()))
+    }
+
     /** The guard tick: label the utterance segment's media spans (FR-024), as Passive's are. */
     fun observeMedia(playing: Boolean) = writer.observeMedia(playing)
 
@@ -244,14 +249,14 @@ class UtteranceRunner(private val host: Host) {
             is PinnedCapture.Opening.Refused -> return "Can't listen: ${o.reason}."
             is PinnedCapture.Opening.Ready -> o.prepared
         }
-        try {
+        val id = try {
             writer.open(state.mic, Mode.ACTIVE, declared = true, startWallMs = wall)
         } catch (e: Exception) {
             prepared?.release()
             Log.w(TAG, "utterance: segment could not open (${e.javaClass.simpleName})")
             return "Can't listen: this phone has no usable Opus encoder."
         }
-        val utter = Utter(writer.openId ?: "", wall)
+        val utter = Utter(id, wall)
         u = utter
         utter.inputOpen = true
         if (!focusHeld) {
@@ -344,7 +349,7 @@ class UtteranceRunner(private val host: Host) {
                 if (line == null || line.second.isBlank()) return unrecognized(utter)
                 val (wire, text) = line
                 queueNet.execute {
-                    val outcome = queueAndSend(UtteranceRecord(utter.id, utter.atWallMs, wire, text))
+                    val outcome = queueAndSend(utter, wire, text)
                     reply(utter, if (outcome == null) COULD_NOT_QUEUE else UtteranceReplies.afterSend(wire, outcome))
                 }
             }
@@ -368,17 +373,19 @@ class UtteranceRunner(private val host: Host) {
 
     /** Unrecognized: the audio is kept and an inbox line still goes, so the operator can find it. */
     private fun unrecognized(utter: Utter) {
-        queueNet.execute { queueAndSend(UtteranceRecord(utter.id, utter.atWallMs, "unrecognized", "")) }
+        queueNet.execute { queueAndSend(utter, "unrecognized", "") }
         reply(utter, UtteranceReplies.UNRECOGNIZED)
     }
 
     /** Queue thread: written to the queue first (FR-030), then one immediate attempt. Null if it couldn't be queued. */
-    private fun queueAndSend(record: UtteranceRecord): SendOutcome? {
+    private fun queueAndSend(utter: Utter, verb: String, text: String): SendOutcome? {
+        val record: UtteranceRecord
         val file = try {
+            record = UtteranceRecord(utter.id, utter.atWallMs, verb, text)
             queue.enqueue(record)
         } catch (e: Exception) {
-            Log.w(TAG, "utterance ${record.id}: could not queue (${e.javaClass.simpleName})")
-            host.agent.post { host.keptAlert("Utterance ${record.id} could not be saved for the inbox.") }
+            Log.w(TAG, "utterance ${utter.id}: could not queue (${e.javaClass.simpleName})")
+            host.agent.post { host.keptAlert("Utterance ${utter.id} could not be saved for the inbox.") }
             return null
         }
         val outcome = queue.send(file, ::quarantined)

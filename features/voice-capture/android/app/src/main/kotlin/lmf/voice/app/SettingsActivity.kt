@@ -54,6 +54,8 @@ class SettingsActivity : Activity() {
                 prefs.cockpitUser = cockpitUser.text.toString()
                 prefs.cockpitPassword = cockpitPassword.text.toString()
                 prefs.holdSlot = slot.text.toString()
+                // A running agent claims or releases the headset button and shows or hides Speak now.
+                if (CaptureService.current != null) CaptureService.send(this@SettingsActivity, CaptureService.ACTION_SETTINGS)
                 // An unknown name falls back to map; say so rather than let it look accepted.
                 status.text = "Saved. Hold runs: ${Quickhacks.resolve(prefs.holdSlot)}."
             }

@@ -143,6 +143,38 @@ class UtteranceTest {
         assertEquals(Phase.IDLE, s.phase)
     }
 
+    @Test fun `a reply that keeps making progress is never stalled`() {
+        val s = responding() // entered RESPONDING at 600
+        var t = 600L
+        while (t < 60_600) {
+            t += 15_000
+            assertTrue(s.on(UEvent.Progress(t)).isEmpty())
+            assertTrue(s.on(UEvent.Tick(t + 14_999)).isEmpty())
+        }
+        assertEquals(Phase.RESPONDING, s.phase)
+    }
+
+    @Test fun `twenty seconds without progress still stalls`() {
+        val s = responding()
+        s.on(UEvent.Progress(5_000))
+        assertTrue(s.on(UEvent.Tick(5_000 + UtterancePolicy.RESPOND_STALL_MS - 1)).isEmpty())
+        assertEquals(listOf<UEffect>(UEffect.StopSpeaking), s.on(UEvent.Tick(5_000 + UtterancePolicy.RESPOND_STALL_MS)))
+        assertEquals(Phase.IDLE, s.phase)
+    }
+
+    @Test fun `progress outside responding is ignored`() {
+        val idle = UtteranceSession()
+        assertTrue(idle.on(UEvent.Progress(1)).isEmpty())
+        assertEquals(Phase.IDLE, idle.phase)
+        val l = listening()
+        assertTrue(l.on(UEvent.Progress(2)).isEmpty())
+        assertEquals(Phase.LISTENING, l.phase)
+        val r = recognizing() // entered RECOGNIZING at 500
+        assertTrue(r.on(UEvent.Progress(4_000)).isEmpty())
+        // Progress did not re-arm the recognize timeout.
+        assertEquals(listOf(UEffect.CancelRecognizer, UEffect.Unrecognized), r.on(UEvent.Tick(500 + UtterancePolicy.RECOGNIZE_TIMEOUT_MS)))
+    }
+
     @Test fun `a stalled response is stopped after twenty seconds`() {
         val s = responding() // entered RESPONDING at 600
         assertTrue(s.on(UEvent.Tick(600 + UtterancePolicy.RESPOND_STALL_MS - 1)).isEmpty())

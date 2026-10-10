@@ -82,6 +82,7 @@ class UtteranceRecognizer(
 
     /** Main thread: idempotent; also called directly at service teardown. */
     fun teardown() {
+        closed = true // a begin still queued on main must not create a recognizer after this
         delivered = true
         release()
     }
