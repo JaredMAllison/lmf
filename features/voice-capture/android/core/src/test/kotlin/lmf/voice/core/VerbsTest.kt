@@ -32,11 +32,14 @@ class VerbsTest {
         assertEquals(Verb.Capture("buy milk"), p("capture buy milk"))
         assertEquals(Verb.Capture("buy milk"), p("  Capture, buy milk  "))
         assertEquals(Verb.Capture("buy milk"), p("capture - buy milk"))
+        assertEquals(Verb.Capture("buy milk"), p("Capture. buy milk"))
+        assertEquals(Verb.Capture("buy milk"), p("capture; buy milk"))
     }
 
     @Test fun `query carries its text`() {
         assertEquals(Verb.Query("When is the dentist?"), p("Query: When is the dentist?"))
         assertEquals(Verb.Query("dentist"), p("query dentist"))
+        assertEquals(Verb.Query("dentist"), p("Query. dentist"))
     }
 
     @Test fun `leading fillers are dropped`() {

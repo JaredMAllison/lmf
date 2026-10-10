@@ -2,9 +2,9 @@ package lmf.voice.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import lmf.voice.core.UtteranceSession.Phase
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import lmf.voice.core.UtteranceSession.Phase
 
 class UtteranceTest {
     private val speech = -20.0
@@ -186,6 +186,7 @@ class UtteranceTest {
         assertEquals("Can't listen: phone storage is full.", UtteranceGate.refusal(Config(activeEnabled = true), storageOk = false))
     }
 
+    // The next two document O1; the guarantee is the gate's signature, which takes no mic or place.
     @Test fun `gate allows an utterance with no mic consent`() {
         // The press is the consent act (O1): a consent set without the current mic does not block.
         val cfg = Config(activeEnabled = true, consentedMics = setOf(MicType.THROAT))

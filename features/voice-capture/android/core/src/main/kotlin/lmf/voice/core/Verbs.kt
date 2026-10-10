@@ -23,7 +23,7 @@ object VerbParser {
     private val fillers = setOf("uh", "um", "er", "ah", "okay", "ok", "hey", "so")
 
     private val prefix = Regex(
-        "^\\s*(?:(?:${fillers.joinToString("|")})\\b[\\s,.:;!?-]*)*(capture|query)\\b\\s*[:,-]?\\s*(.*)$",
+        "^\\s*(?:(?:${fillers.joinToString("|")})\\b[\\s,.:;!?-]*)*(capture|query)\\b\\s*[:;,.-]?\\s*(.*)$",
         setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
     )
 

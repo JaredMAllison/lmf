@@ -146,9 +146,8 @@ object ModeMachine {
         }
         Guard.refusal(target, s.mic, c, cfg)?.let { return Transition(s, listOf(Effect.Refused(target, it))) }
         val running = s.copy(mode = target, setBy = SetBy.OPERATOR, cause = null, suspended = null, choiceAtMs = atMs, atMs = atMs)
-        val start = Effect.StartCapture(target, s.mic)
-        val effects = if (s.mode == Mode.OFF) listOf(start) else listOf(Effect.StopCapture, Effect.SealSegment, start)
-        return Transition(running, effects)
+        // Only Passive can be raised, and only from Off (Active is refused above), so there is nothing to stop first.
+        return Transition(running, listOf(Effect.StartCapture(target, s.mic)))
     }
 
     /** The guard only lowers. Off is sticky: restored conditions never resume anything (FR-020). */
