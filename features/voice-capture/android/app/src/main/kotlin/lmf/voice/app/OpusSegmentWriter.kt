@@ -63,12 +63,15 @@ class OpusSegmentWriter(
     /** The id of the segment being written, or null. */
     val openId: String? @Synchronized get() = open?.id
 
-    /** Start a segment. Throws if this phone has no Opus encoder; the caller treats that as "can't record". */
+    /**
+     * Start a segment. Throws if this phone has no Opus encoder; the caller treats that as "can't record".
+     * [startWallMs]: the wall-clock start the id encodes; an utterance passes its press time.
+     */
     @Synchronized
-    fun open(mic: MicType, mode: Mode, declared: Boolean) {
+    fun open(mic: MicType, mode: Mode, declared: Boolean, startWallMs: Long = System.currentTimeMillis()) {
         check(open == null) { "a segment is already open" }
         dir.mkdirs()
-        val start = System.currentTimeMillis()
+        val start = startWallMs
         val id = SegmentIds.make(start, Random.nextInt())
         val part = File(dir, "$id.opus.part")
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, SAMPLE_RATE, 1).apply {

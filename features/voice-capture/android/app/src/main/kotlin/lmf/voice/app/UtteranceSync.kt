@@ -1,0 +1,84 @@
+package lmf.voice.app
+
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import lmf.voice.core.SendOutcome
+import lmf.voice.core.UtteranceFiles
+import lmf.voice.core.UtteranceRecord
+import lmf.voice.core.UtteranceSend
+
+/**
+ * The phone's queue of inbox-bound utterances (FR-030). Each is `<id>.json` in [dir], written
+ * atomically before any send, and deleted only once the base holds it. A refused one moves to
+ * [quarantine] beside refused segments, so it counts as kept aside.
+ *
+ * Blocking and not thread-safe: the service runs every call on one executor, so an immediate
+ * send and a retry pass never race over the same file.
+ */
+class UtteranceSync(
+    private val dir: File,
+    private val quarantine: File,
+    private val baseUrl: () -> String,
+    private val token: () -> String,
+) {
+    /** Write [record] to the queue: a temp file renamed into place, so a crash never leaves half a line. */
+    fun enqueue(record: UtteranceRecord): File {
+        dir.mkdirs()
+        val file = File(dir, UtteranceFiles.queued(record.id))
+        val tmp = File(dir, file.name + ".tmp")
+        tmp.writeText(record.toJson())
+        check(tmp.renameTo(file)) { "could not queue utterance ${record.id}" }
+        return file
+    }
+
+    /** One attempt for one queued file; acts on the outcome (delete, keep, or move aside). */
+    fun send(file: File, onQuarantine: (String, String) -> Unit): SendOutcome {
+        val id = UtteranceFiles.idOf(file.name) ?: return SendOutcome.Kept
+        val base = baseUrl().ifEmpty { return SendOutcome.Kept }
+        val (status, body) = post("$base/utterance", file.readBytes())
+        val outcome = UtteranceSend.decide(status, body)
+        when (outcome) {
+            is SendOutcome.Delivered -> file.delete()
+            SendOutcome.Kept -> {}
+            is SendOutcome.Quarantined -> {
+                quarantine.mkdirs()
+                file.renameTo(File(quarantine, UtteranceFiles.quarantined(id)))
+                onQuarantine(id, outcome.reason)
+            }
+        }
+        return outcome
+    }
+
+    /** Retry everything queued, oldest first. Stops at the first unanswered send: the base is away. */
+    fun runOnce(onQuarantine: (String, String) -> Unit) {
+        if (baseUrl().isEmpty()) return
+        for (file in queued()) {
+            if (send(file, onQuarantine) == SendOutcome.Kept) return
+        }
+    }
+
+    fun pendingCount(): Int = queued().size
+
+    private fun queued(): List<File> =
+        dir.listFiles { f -> UtteranceFiles.idOf(f.name) != null }?.sortedBy { it.name } ?: emptyList()
+
+    /** (status, body), or (null, null) with no answer. The body of an error status is not read. */
+    private fun post(url: String, body: ByteArray): Pair<Int?, String?> = try {
+        val c = URL(url).openConnection() as HttpURLConnection
+        try {
+            c.requestMethod = "POST"; c.doOutput = true
+            c.connectTimeout = 5_000; c.readTimeout = 10_000
+            c.setFixedLengthStreamingMode(body.size)
+            c.setRequestProperty("Authorization", "Bearer ${token()}")
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(body) }
+            val code = c.responseCode
+            code to (if (code in 200..299) c.inputStream.bufferedReader().readText() else null)
+        } finally {
+            c.disconnect()
+        }
+    } catch (e: Exception) {
+        null to null
+    }
+}

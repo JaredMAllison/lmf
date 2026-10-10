@@ -20,6 +20,11 @@ class Prefs(context: Context) {
         get() = p.getBoolean("passive_enabled", false)
         set(v) = p.edit().putBoolean("passive_enabled", v).apply()
 
+    /** Push-to-talk spoken commands (FR-014, FR-016): off until the operator turns it on. */
+    var activeEnabled: Boolean
+        get() = p.getBoolean("active_enabled", false)
+        set(v) = p.edit().putBoolean("active_enabled", v).apply()
+
     /** The cockpit serving the day map, e.g. http://10.0.0.8:9100, and its basic-auth login. */
     var cockpitUrl: String
         get() = p.getString("cockpit_url", "") ?: ""
@@ -49,7 +54,7 @@ class Prefs(context: Context) {
 
     fun config() = Config(
         passiveEnabled = passiveEnabled,
-        activeEnabled = false,
+        activeEnabled = activeEnabled,
         consentedMics = buildSet {
             if (consentThroat) add(MicType.THROAT)
             if (consentOpen) add(MicType.OPEN)

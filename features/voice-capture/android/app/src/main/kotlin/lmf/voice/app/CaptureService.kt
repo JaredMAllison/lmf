@@ -8,20 +8,25 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.media.AudioRecord
-import android.media.MediaRecorder
+import android.media.AudioTrack
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.net.ConnectivityManager
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.service.quicksettings.TileService
 import android.util.Log
+import android.view.KeyEvent
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -29,7 +34,6 @@ import java.io.File
 import lmf.voice.core.AgentController
 import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
-import lmf.voice.core.FrameRoute
 import lmf.voice.core.FrameTee
 import lmf.voice.core.HomeTracker
 import lmf.voice.core.InputKind
@@ -38,7 +42,6 @@ import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
-import lmf.voice.core.frameRoute
 
 /**
  * The capture agent. A microphone-type foreground service that owns the mode machine on one
@@ -53,23 +56,22 @@ class CaptureService : Service(), EffectSink {
         const val ACTION_STOP = "lmf.voice.STOP"
         const val ACTION_DECLARE = "lmf.voice.DECLARE"
         const val ACTION_PROMPT_DECLARE = "lmf.voice.PROMPT_DECLARE"
+        /** The ongoing notification's Speak: one push-to-talk press (FR-014). */
+        const val ACTION_UTTER = "lmf.voice.UTTER"
         private const val NOTE_ONGOING = 1
         private const val NOTE_ALERT = 2
         private const val NOTE_KEPT = 3 // its own slot, so other alerts can't overwrite it
         private const val NOTE_DECLARE = 4
         private const val TAG = "VoiceDevice"
-        private const val REROUTE_GRACE_MS = 1_000L
+        private const val PTT = "VoicePtt" // push-to-talk presses, logged for the device check (plan 7, Task 7)
         private const val TICK_MS = 5_000L
         private const val PROBE_MS = 10_000L
         private const val LIVENESS_MS = 60_000L
         private const val SYNC_MS = 30_000L
-        private const val SAMPLE_RATE = 16_000
-        private const val FRAME_SAMPLES = 320 // 20 ms
         private const val MIN_FREE_BYTES = 200L * 1024 * 1024
         private const val WAKE_LEASE_MS = 10 * 60_000L
         private const val TEARDOWN_WAIT_MS = 2_000L
-        private const val SWITCHED_MIC = "Recording stopped: the phone switched to a different mic."
-        private const val ROUTE_UNCONFIRMED = "Recording stopped: the phone never confirmed which mic it was using."
+        private const val SILENCE_MS = 200 // the silent track that makes this the media-button session
 
         /** Whether the phone is home, as of the last state change. Written on the agent thread. */
         @Volatile private var atHome = false
@@ -105,10 +107,15 @@ class CaptureService : Service(), EffectSink {
     private lateinit var prefs: Prefs
     private lateinit var client: BaseClient
     private lateinit var wakeLock: PowerManager.WakeLock
-    private var tee: FrameTee? = null
-    private var captureThread: Thread? = null
-    private var captureGen = 0 // agent thread only: which capture a delayed reroute check belongs to
-    private var pinnedId: Int? = null // agent thread only: the input the live capture is pinned to
+    private var tee: FrameTee? = null // agent thread only: Passive's live feed
+    private var capture: PinnedCapture? = null // agent thread only: Passive's capture, pinned to one input
+    // Agent thread only: the controller's last refusal, read back by a mode change spoken as a command.
+    private var refusal: String? = null
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var speaker: Speaker // main thread only
+    private lateinit var mediaSession: MediaSession // main thread only
+    private var silentTrack: AudioTrack? = null // main thread only
+    private lateinit var utterances: UtteranceRunner
     // Agent thread only. Set by ACTION_STOP and by teardown: no toggle, declare or capture start after it.
     private var stopping = false
     // Agent thread only: the declare prompt is showing, so the same attach doesn't post it twice.
@@ -133,6 +140,9 @@ class CaptureService : Service(), EffectSink {
         nm.createNotificationChannel(NotificationChannel("alerts", "Mode changes", NotificationManager.IMPORTANCE_HIGH))
         thread = HandlerThread("voice-agent").also { it.start() }
         agent = Handler(thread.looper)
+        speaker = Speaker(this)
+        utterances = UtteranceRunner(utteranceHost)
+        mediaSession = headsetButton()
         agent.post {
             val external = externalInputPresent()
             Log.i(TAG, "boot: external input present=$external")
@@ -158,6 +168,7 @@ class CaptureService : Service(), EffectSink {
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
                 agent.post(syncLoop)
+                claimMediaButtons()
                 // An input already plugged in at start still needs declaring (FR-017, FR-019). Read
                 // from the controller, the one place that knows it is undeclared; the flag stops a
                 // second prompt if the device callback's first attach lands too.
@@ -188,10 +199,18 @@ class CaptureService : Service(), EffectSink {
                 Log.i(TAG, "declare prompt ignored: agent not started")
                 stopSelf()
             }
+            ACTION_UTTER -> if (started) {
+                Log.i(PTT, "press: notification Speak")
+                utter()
+            } else {
+                Log.i(PTT, "press ignored: agent not started")
+                stopSelf()
+            }
             ACTION_STOP -> agent.post {
                 // Set first: a toggle or declare queued behind this must not start capture on a
                 // service that is going away.
                 stopping = true
+                utterances.cancel()
                 if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -211,12 +230,18 @@ class CaptureService : Service(), EffectSink {
         val done = CountDownLatch(1)
         val posted = agent.post {
             stopping = true
+            utterances.cancel() // an utterance in progress: segment sealed, recognizer gone, focus given back
             stopCapture()
             done.countDown()
         }
         if (!posted || !done.await(TEARDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) {
             Log.w(TAG, "teardown: agent did not finish within $TEARDOWN_WAIT_MS ms")
         }
+        mediaSession.release()
+        silentTrack?.release()
+        silentTrack = null
+        utterances.mainTeardown()
+        speaker.shutdown()
         if (wakeLock.isHeld) wakeLock.release()
         current = null
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
@@ -240,7 +265,9 @@ class CaptureService : Service(), EffectSink {
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
             removed.filter { it.isSource }.forEach { Log.i(TAG, "removed: id=${it.id} type=${it.type} kind=${inputKind(it)}") }
             val external = externalInputPresent()
-            val pinnedGone = pinnedId != null && removed.any { it.id == pinnedId }
+            val pin = capture?.pin
+            val pinnedGone = pin != null && removed.any { it.id == pin }
+            utterances.devicesRemoved(removed.map { it.id })
             Log.i(TAG, "removed: external still present=$external pinned removed=$pinnedGone")
             // FR-018: the pinned input going counts even if another external input remains.
             // A no-op in the controller if no external input was attached.
@@ -277,6 +304,7 @@ class CaptureService : Service(), EffectSink {
             controller.tick(now(), storageOk = filesDir.usableSpace > MIN_FREE_BYTES)
             val playing = getSystemService(AudioManager::class.java).activePlaybackConfigurations.isNotEmpty()
             writer.observeMedia(playing) // FR-024, polled: Passive never takes audio focus (FR-025)
+            utterances.observeMedia(playing)
             // While recording, keep the CPU awake on a renewed lease rather than an open-ended
             // hold, so a crash can't pin it awake forever.
             if (controller.state.mode != Mode.OFF) wakeLock.acquire(WAKE_LEASE_MS)
@@ -298,6 +326,7 @@ class CaptureService : Service(), EffectSink {
     private val syncLoop = object : Runnable {
         override fun run() {
             net.execute { sync.runOnce { id, reason -> agent.post { keptAlert("Segment $id kept on the phone: $reason") } } }
+            utterances.retryQueue()
             agent.postDelayed(this, SYNC_MS)
         }
     }
@@ -326,7 +355,10 @@ class CaptureService : Service(), EffectSink {
             Effect.PromptDeclare -> promptDeclare()
             Effect.RevokeIdentity -> cancelDeclarePrompt()
             is Effect.Announce -> alert(effect.cause.message)
-            is Effect.Refused -> alert(effect.message)
+            is Effect.Refused -> {
+                refusal = effect.message
+                alert(effect.message)
+            }
             // lmf-adr-031 rule 7: a restore is always disclosed — what came back, chosen when, paused by what.
             is Effect.Restored -> alert(effect.message)
         }
@@ -341,11 +373,14 @@ class CaptureService : Service(), EffectSink {
         TileService.requestListeningState(this, android.content.ComponentName(this, ModeTileService::class.java))
     }
 
-    /** " · 3 waiting to sync · 1 kept aside", so kept segments stay visible, not just alerted once. */
+    /** " · 3 waiting to sync · 1 utterance waiting to send · 1 kept aside", so kept segments stay visible, not just alerted once. */
     private fun backlog(): String {
         val waiting = sync.pendingCount()
+        val utterancesWaiting = utterances.queue.pendingCount()
         val kept = keptAsideIn(File(filesDir, "segments"))
-        return (if (waiting > 0) " · $waiting waiting to sync" else "") + (if (kept > 0) " · $kept kept aside" else "")
+        return (if (waiting > 0) " · $waiting waiting to sync" else "") +
+            (if (utterancesWaiting > 0) " · $utterancesWaiting ${if (utterancesWaiting == 1) "utterance" else "utterances"} waiting to send" else "") +
+            (if (kept > 0) " · $kept kept aside" else "")
     }
 
     /**
@@ -364,146 +399,138 @@ class CaptureService : Service(), EffectSink {
      *
      * Capture follows the declared state (FR-017): pinned to the external input while one is
      * attached, else to the phone's own mic, and the segment is labelled with the declared [mic].
-     * Audio is kept only while it is routed to that same device, by id (SC-007).
+     * Audio is kept only while it is routed to that same device, by id (SC-007; PinnedCapture).
      */
     private fun startCapture(mic: MicType): Boolean {
         val state = controller.state
-        val wanted = if (state.externalAttached) InputKind.EXTERNAL else InputKind.BUILT_IN
-        val candidates = inputs().filter { inputKind(it) == wanted }
-        // The declaration names one external mic. With two plugged in there is no telling which
-        // one it was, so record from neither.
-        if (wanted == InputKind.EXTERNAL && candidates.size > 1) {
-            Log.i(TAG, "pin: refused, ${candidates.size} external inputs present (ids=${candidates.map { it.id }})")
-            alert("Can't record: more than one external mic is plugged in. Unplug one.")
-            return false
+        utterances.yieldMic() // an utterance's own capture gives the input up first: one capture per input
+        val prepared = when (val o = PinnedCapture.prepare(this, state.externalAttached)) {
+            is PinnedCapture.Opening.Refused -> {
+                alert("Can't record: ${o.reason}. Recording is Off.")
+                return false
+            }
+            is PinnedCapture.Opening.Ready -> o.prepared
         }
-        val input = candidates.firstOrNull()
-        Log.i(TAG, "pin: want=$wanted found id=${input?.id} type=${input?.type} mic=$mic mode=${state.mode}")
-        if (input == null) {
-            alert("Can't record: the mic is unavailable. Recording is Off.")
-            return false
-        }
+        Log.i(TAG, "capture: mic=$mic mode=${state.mode}")
         try {
             writer.open(mic, state.mode, declared = false)
         } catch (e: Exception) {
+            prepared.release()
             alert("Can't record: this phone has no usable Opus encoder (${e.javaClass.simpleName}). Recording is Off.")
             return false
         }
         val t = FrameTee(writer::write)
-        val minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            writer.seal()
-            alert("Can't record: the microphone permission is missing. Recording is Off.")
-            return false
-        }
-        // A 2 s buffer, so a segment roll on the capture thread can't overrun the recorder.
-        val record = try {
-            AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf, SAMPLE_RATE * 2 * 2))
-        } catch (e: Exception) {
-            writer.seal()
-            alert("Can't record: the microphone could not be opened (${e.javaClass.simpleName}). Recording is Off.")
-            return false
-        }
-        if (record.state != AudioRecord.STATE_INITIALIZED) {
-            record.release()
-            writer.seal()
-            alert("Can't record: the microphone is unavailable. Recording is Off.")
-            return false
-        }
-        record.setPreferredDevice(input)
-        val pin = input.id
-        pinnedId = pin
-        val gen = ++captureGen
-        // Unplugging reroutes a live recording to another mic without asking. The flag stops
-        // frames reaching the file at once. The device callback's detach normally follows and
-        // turns capture Off with the spec's reason (FR-018); if it hasn't within a second, this
-        // capture fails on its own with [message]. Whichever path (listener or frame check) sees
-        // it first sets the flag; the delayed check is scheduled once.
-        val rerouted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val reroute = { message: String ->
-            if (rerouted.compareAndSet(false, true)) {
-                agent.postDelayed({
-                    if (captureGen == gen && captureThread != null) {
-                        Log.i(TAG, "reroute: capture still live after ${REROUTE_GRACE_MS} ms, failing it")
-                        captureFailed(message)
-                    }
-                }, REROUTE_GRACE_MS)
-            }
-        }
-        val onRoute = android.media.AudioRouting.OnRoutingChangedListener { r ->
-            val routed = r.routedDevice ?: return@OnRoutingChangedListener
-            val allowed = routed.id == pin
-            Log.i(TAG, "route: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} pinned=$pin allowed=$allowed")
-            if (!allowed) reroute(SWITCHED_MIC)
-        }
-        record.addOnRoutingChangedListener(onRoute, agent)
         tee = t
         wakeLock.acquire(WAKE_LEASE_MS)
-        captureThread = Thread({
-            // Any failure here reports back and turns recording Off, rather than spinning on
-            // errors or killing the process while the display still says Recording (SC-003).
-            try {
-                record.startRecording()
-                val routed = record.routedDevice
-                if (frameRoute(pin, routed?.id, framesSoFar = 0, routeSeen = false) != FrameRoute.ALLOWED) {
-                    rerouted.set(true)
-                    Log.i(TAG, "route at start: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} not pinned $pin")
-                    agent.post { captureFailed("Recording stopped: the phone would not route to that mic.") }
-                } else if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    agent.post { captureFailed("Recording stopped: the microphone would not start.") }
-                } else {
-                    val frame = ShortArray(FRAME_SAMPLES)
-                    var routeSeen = routed != null
-                    var frames = 0
-                    while (!Thread.currentThread().isInterrupted) {
-                        val n = record.read(frame, 0, FRAME_SAMPLES)
-                        if (n < 0) {
-                            agent.post { captureFailed("Recording stopped: the microphone returned an error ($n).") }
-                            break
-                        }
-                        // The listener runs on the agent, so it can lag the reroute. Check every
-                        // frame too, before it is written: no frame from another input reaches
-                        // the file, and a route never reported fails closed (SC-007).
-                        val cur = record.routedDevice
-                        val verdict = frameRoute(pin, cur?.id, frames, routeSeen)
-                        if (cur != null) routeSeen = true
-                        if (verdict != FrameRoute.ALLOWED) {
-                            Log.i(TAG, "frame check: $verdict routed id=${cur?.id}, pinned $pin, frame $frames")
-                            reroute(if (verdict == FrameRoute.NEVER_CONFIRMED) ROUTE_UNCONFIRMED else SWITCHED_MIC)
-                        }
-                        if (rerouted.get()) break
-                        if (n > 0) t.push(frame.copyOf(n))
-                        frames++
-                    }
-                }
-            } catch (e: Exception) {
-                agent.post { captureFailed("Recording stopped: ${e.javaClass.simpleName}.") }
-            } finally {
-                // A listener left behind could turn a later capture Off.
-                record.removeOnRoutingChangedListener(onRoute)
-                try { record.stop() } catch (_: Exception) {}
-                record.release()
-            }
-        }, "voice-capture").also { it.start() }
+        // Any failure turns recording Off, rather than letting the display claim it (SC-003).
+        capture = prepared.start(agent, onFrame = t::push, onFailed = ::captureFailed)
         return true
     }
 
-    /** Only input devices are passed here (isSource). */
-    private fun inputKind(d: AudioDeviceInfo) = when (d.type) {
-        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> InputKind.EXTERNAL
-        AudioDeviceInfo.TYPE_BUILTIN_MIC -> InputKind.BUILT_IN
-        else -> InputKind.OTHER
-    }
+    private fun inputKind(d: AudioDeviceInfo) = PinnedCapture.inputKind(d)
 
     private fun stopCapture() {
-        pinnedId = null
+        utterances.liveFeedClosing() // first: an utterance drawing on this feed stops listening, keeping what it has
         tee?.close()
         tee = null
-        captureThread?.interrupt()
-        captureThread?.join(1_000)
-        captureThread = null
+        capture?.stop()
+        capture = null
         if (wakeLock.isHeld) wakeLock.release()
+    }
+
+    // --- Push-to-talk (FR-014) ----------------------------------------------------------------------
+
+    /** Either trigger: one press, on the agent thread. A press with no agent running is dropped. */
+    private fun utter() {
+        if (!started) {
+            Log.i(PTT, "press ignored: agent not started")
+            return
+        }
+        agent.post { if (!stopping) utterances.press() }
+    }
+
+    /**
+     * The headset button (FR-014). Android gives media buttons to the session that most recently
+     * played audio, so this claims "playing" and [claimMediaButtons] plays a moment of silence.
+     * ⚠️ Delivery on the phone is unverified (plan 7, Task 7): every button event is logged under `VoicePtt`.
+     */
+    private fun headsetButton() = MediaSession(this, "lmf.voice.ptt").apply {
+        setCallback(object : MediaSession.Callback() {
+            override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                } else {
+                    @Suppress("DEPRECATION") mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                }
+                Log.i(PTT, "media button: key=${key?.keyCode} action=${key?.action} repeat=${key?.repeatCount}")
+                if (key == null || (key.keyCode != KeyEvent.KEYCODE_HEADSETHOOK && key.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)) {
+                    return super.onMediaButtonEvent(mediaButtonIntent)
+                }
+                // A press is down then up: act once, on the up of a plain press (T0). Consume both.
+                if (key.action == KeyEvent.ACTION_UP && key.repeatCount == 0) {
+                    Log.i(PTT, "press: headset button")
+                    utter()
+                }
+                return true
+            }
+        }, main)
+        setPlaybackState(PlaybackState.Builder()
+            .setState(PlaybackState.STATE_PLAYING, 0, 1f)
+            .setActions(PlaybackState.ACTION_PLAY_PAUSE)
+            .build())
+        isActive = true
+    }
+
+    /** Main thread, once at start: a moment of silent playback, so this becomes the media-button session. */
+    private fun claimMediaButtons() {
+        try {
+            val samples = 16_000 * SILENCE_MS / 1000
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build())
+                .setAudioFormat(AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(16_000)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build())
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(samples * 2)
+                .build()
+            track.write(ShortArray(samples), 0, samples)
+            track.play()
+            silentTrack = track
+            main.postDelayed({ if (silentTrack === track) { track.release(); silentTrack = null } }, 2L * SILENCE_MS + 500)
+            Log.i(PTT, "media session: silent track played")
+        } catch (e: Exception) {
+            Log.w(PTT, "media session: silent track failed (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** What the utterance runner uses of this service. Agent thread unless the runner's KDoc says otherwise. */
+    private val utteranceHost = object : UtteranceRunner.Host {
+        override val context: Context get() = this@CaptureService
+        override val agent: Handler get() = this@CaptureService.agent
+        override val main: Handler get() = this@CaptureService.main
+        override val speaker: Speaker get() = this@CaptureService.speaker
+        override val prefs: Prefs get() = this@CaptureService.prefs
+        override val controller: AgentController get() = this@CaptureService.controller
+        override fun now() = this@CaptureService.now()
+        override fun storageOk() = filesDir.usableSpace > MIN_FREE_BYTES
+        override fun liveTee(): FrameTee? = tee
+        override fun select(mode: Mode): String? {
+            refusal = null
+            controller.select(mode, now())
+            return refusal.also { refusal = null }
+        }
+        override fun awake(on: Boolean) {
+            if (on) wakeLock.acquire(WAKE_LEASE_MS)
+            else if (controller.state.mode == Mode.OFF && wakeLock.isHeld) wakeLock.release() // Passive keeps its own lease
+        }
+        override fun alert(text: String) = this@CaptureService.alert(text)
+        override fun keptAlert(text: String) = this@CaptureService.keptAlert(text)
+        override fun refreshOngoing() = controller.let { stateChanged(it.state, it.atHome(now())) }
     }
 
     // --- Notifications ----------------------------------------------------------------------------
@@ -522,6 +549,11 @@ class CaptureService : Service(), EffectSink {
             .setVisibility(Notification.VISIBILITY_PUBLIC) // visible on the lock screen (FR-003)
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Toggle", toggle).build())
+        if (prefs.activeEnabled) {
+            val speak = PendingIntent.getService(this, 2,
+                Intent(this, CaptureService::class.java).setAction(ACTION_UTTER), PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(null, "Speak", speak).build())
+        }
         if (declareAction) {
             val prompt = PendingIntent.getService(this, 1,
                 Intent(this, CaptureService::class.java).setAction(ACTION_PROMPT_DECLARE), PendingIntent.FLAG_IMMUTABLE)
