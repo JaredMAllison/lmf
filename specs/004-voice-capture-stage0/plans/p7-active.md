@@ -25,7 +25,7 @@ FR-031 says the trigger opens the input **"for the duration of the hold"**. On t
 1. **T0 — trigger measurement** on the harness phone: key events (down/up, keycode, repeat) and the mic signal while held and after release. Recorded in the vault.
 2. **Core: utterance session** (pure). States Idle → Listening → Recognizing → Responding → Idle, driven by trigger events, recognizer results, a silence/length timeout and barge-in (FR-032). Opens the input only for the utterance when the mode is Off (FR-031), marks the utterance segment declared, never changes the standing mode.
 3. **Core: verb parser** (pure). The fixed set from the commands note (operator, 2026-09-30): `capture <text>`, `status`, `time`, `map`, `task` ("what's next"), `mode passive` / `mode off`, `query <text>`. **Unmatched → inbox, verbatim, linked to its audio** (FR-028); never refused or executed speculatively. No verb deletes or overwrites (FR-029). `mode passive` goes through the guard like any Select.
-4. **Core: consent for Active** — see open decision O1.
+4. **Core: consent for Active** — none: PTT is always allowed (O1, decided). The guard's consent check stays Passive-only; T3 adds a test pinning that.
 5. **App: trigger interface** (FR-014) with two implementations: the headset media button (a `MediaSession` held while the service runs) and the existing notification/quick-settings control as the soft trigger.
 6. **App: utterance capture** from the single input (FR-021): when Passive is running, the utterance is a span of the live stream (tee subscriber); when Off, the input opens for the utterance only. Utterance audio is its own segment (`mode: active`, `declared: true`), synced like any other.
 7. **App: recognition and response.** On-device recognizer on a tee subscriber (reuse `ElaborateWindow`'s recognizer setup); spoken replies through the existing `Speaker` with audio focus and barge-in (FR-032). `status`, `time`, `map` reuse the existing Quickhacks.
@@ -36,7 +36,7 @@ FR-031 says the trigger opens the input **"for the duration of the hold"**. On t
 
 ## Open decisions (operator)
 
-- **O1. Consent for Active.** Passive checks per-mic consent (FR-037); Active does not (carried from plan 5's final review). Default proposed: **Active obeys the same consent set** — a PTT utterance on an unconsented mic is refused with the reason. Alternative: PTT is always allowed because the operator is deliberately speaking.
+- ✅ **O1. Consent for Active — decided 2026-10-09: PTT is always allowed.** Operator, verbatim: *"PTT is always allowed because I am actively pressing the button. I will have made the consent call prior to pushing it."* The per-mic consent set (FR-037) governs Passive only; the press itself is the consent act. `activeEnabled` (FR-016) still gates PTT per instance. To record in the spec as a note on FR-037 (T1).
 - **O2. How an utterance ends** (only if T0 says press-release): second press, silence timeout, or both. Default proposed: both — a second press ends it at once; otherwise 1.5 s of silence after speech, capped at 30 s.
 - **O3. `task` reply.** Default proposed: speak the next surfaced task's title only (brief), "elaborate" for its detail — the same brief-first rule as `map`.
 
@@ -47,7 +47,7 @@ FR-031 says the trigger opens the input **"for the duration of the hold"**. On t
 | T0 | Trigger measurement on the harness phone; amend FR-031 per result | device + spec |
 | T1 | Spec/ADR amendments: FR-001, FR-031 (per T0), ADR-008 note; `Select(ACTIVE)` refused | spec + core |
 | T2 | Utterance session state machine | core |
-| T3 | Verb parser + consent check for Active (O1) | core |
+| T3 | Verb parser; test that Active ignores the consent set (O1) | core |
 | T4 | Base `POST /utterance` + forward to `:7832/inbox`; tests | base |
 | T5 | Trigger interface (media button + soft trigger) | app |
 | T6 | Utterance capture, recognition, response, queue | app |
