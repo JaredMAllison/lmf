@@ -2,7 +2,7 @@
 
 **Build step:** B7 (see `p1-core.md`). **Spec:** US6, FR-014, FR-028–FR-032; amends FR-001 and FR-031 (below).
 **Depends on:** plans 1–5 (built). Plan 6 (live feed) is **not** a prerequisite: Active needs only the on-device recognizer, which already exists for the day map's "elaborate" window (`ElaborateWindow.kt`).
-**Status:** draft, 2026-10-09. Awaiting operator sign-off on the open decisions.
+**Status:** draft, 2026-10-09. O1 and O3 decided; O2 waits on T0.
 
 ## Operator decision this plan rests on
 
@@ -38,7 +38,7 @@ FR-031 says the trigger opens the input **"for the duration of the hold"**. On t
 
 - ✅ **O1. Consent for Active — decided 2026-10-09: PTT is always allowed.** Operator, verbatim: *"PTT is always allowed because I am actively pressing the button. I will have made the consent call prior to pushing it."* The per-mic consent set (FR-037) governs Passive only; the press itself is the consent act. `activeEnabled` (FR-016) still gates PTT per instance. To record in the spec as a note on FR-037 (T1).
 - **O2. How an utterance ends** (only if T0 says press-release): second press, silence timeout, or both. Default proposed: both — a second press ends it at once; otherwise 1.5 s of silence after speech, capped at 30 s.
-- **O3. `task` reply.** Default proposed: speak the next surfaced task's title only (brief), "elaborate" for its detail — the same brief-first rule as `map`.
+- ✅ **O3. `task` reply — decided 2026-10-09 (operator: *"Agreed"*):** speak the next surfaced task's title only (brief); "elaborate" for its detail — the same brief-first rule as `map`.
 
 ## Tasks (TDD for core)
 
