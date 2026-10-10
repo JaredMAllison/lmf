@@ -46,3 +46,26 @@ The throat mic is band-limited at the sensor (≥99% of energy below 3.4 kHz); t
 ## Spec amendment
 
 - **FR-037**: Passive MUST run only on a mic type the instance has consented to. The consent set MUST default to empty. A refusal or stop for lack of consent MUST name the reason. *(Household consent is per mic, `wearable-adr-008` §7; the 2026-09-30 consent covered the throat mic only.)*
+
+## Outcome (2026-10-09)
+
+Built `dfd9db8..b4dabdc` (Task A core, Task B app, one final fix wave; 127 core tests). Device trials on the harness phone: consent refusal, declare, and 3 of SC-007's 20 unplugs, all clean (tails are digital silence); the remaining trials accrue from daily use (operator). Consent-withdrawal while running not yet run.
+
+### Rulings made during execution
+
+- Ruling: T1+T2+T3 dispatched as ONE core task (Task A) — same module, small, interdependent tests — costs: a larger single review surface if wrong.
+- Ruling: T4–T7 dispatched as ONE app task (Task B) — all edit CaptureService.kt/Prefs/Settings; separate dispatches would serialize on the same file anyway — costs: one big review.
+- Ruling: T8 run by the controller with the operator on the harness phone — needs adb + operator hands; costs: no independent reviewer for the trial method (results recorded raw in the vault).
+- Ruling: MIC_NOT_CONSENTED joins FR-020's suspending set (operator signed off D1 2026-10-09) — spec FR-020 text to be amended in Task A's commit — costs: a consent re-grant would auto-restore Passive (disclosed).
+- Task B: Ruling: SC-007 race (plan-mandated listener-only design) — the capture loop checks record.routedDevice id against the pinned device id on every frame and stops pushing on mismatch; the listener stays as the fast path — spec SC-007 says "never", and a per-frame native read is cheap at 50 Hz — costs if wrong: a little CPU per frame, or a reroute missed for <1 frame if routedDevice lags.
+- Task B: Ruling: pin by device id, not kind, in route and removal checks (reviewer minor 4) — same mechanism as the SC-007 fix, closes the two-external-input case — costs: none known.
+- Task B: Ruling: minors 3, 5, 6 folded into the same fix round (small, same file) — costs: slightly larger fix diff.
+- Ruling: M4 (segment `declared` flag) stays false for Passive — spec FR-031 uses "declared" for PTT-held Active segments, not mic identity; the mic identity is in `mic` — costs if wrong: a schema rename later.
+- Ruling: M8 (Active has no consent check) carried to plan 7 — FR-037 is worded for Passive; PTT Active on an unconsented mic needs an operator ruling then — costs: none until plan 7.
+- Ruling: final fix wave includes I1–I6, M1, M2, M3, M5, M6, M7 and the teardown race from the deferred triage — all small, same two modules — costs: a larger fix diff for one re-review.
+- Ruling: fix-wave concern 1 (capture failure cancels a just-restored choice) accepted — a capture failure is a fault, not a constraint, and it is announced — costs if wrong: operator must re-raise Passive after a mic fault.
+- Ruling: fix-wave concern 5 (≤10 frames, 200 ms, written before the route is first reported) accepted — only at capture start, on the device pinned by setPreferredDevice; trials log time-to-first-route — costs if wrong: up to 200 ms of mislabelled audio at start on a phone that reports routes late.
+- Final: parked — ACTION_STOP leaves an Off-with-suspension suspended; a tick before onDestroy can post a false "resumed" alert and a stale ongoing notification — Ruling: real, display-only (nothing records without the FGS), deferred to a follow-up — costs: a misleading notification after Stop.
+- Final: parked — two external mics, mode Off, unplug one: declaration survives onto the remaining mic, which could be an open mic labelled THROAT — Ruling: real, needs two external mics at once (household has one; I4 blocks starting while two are in); deferred to a follow-up and surfaced to the operator — costs: a mislabelled open-mic recording in a two-mic setup.
+- Final: parked — spec FR-020 suspending list lacks MIC_UNDECLARED — Ruling: spec text drift, fix in the follow-up — costs: none at runtime.
+- Final: parked — ROUTE_LOST shows "switched to a different mic" — Ruling: wording only, follow-up — costs: slightly inaccurate alert.
