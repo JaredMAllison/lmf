@@ -78,6 +78,7 @@ class UtteranceStore:
         self.inbox_url = inbox_url or None
         self._inflight = set()
         self._lock = threading.Lock()
+        self._put_lock = threading.Lock()  # one process: serialises exists-check + write per store
 
     @property
     def forwarding(self) -> bool:
@@ -97,12 +98,13 @@ class UtteranceStore:
         different content."""
         data = json.dumps(d, sort_keys=True, separators=(",", ":")).encode()
         path = self._path(d["id"])
-        if path.exists():
-            if path.read_bytes() != data:
-                raise Conflict(f"utterance {d['id']} already stored with different content")
-            return "exists"
-        _atomic_write(path, data)
-        return "created"
+        with self._put_lock:  # without it two first POSTs both pass exists() and the later wins
+            if path.exists():
+                if path.read_bytes() != data:
+                    raise Conflict(f"utterance {d['id']} already stored with different content")
+                return "exists"
+            _atomic_write(path, data)
+            return "created"
 
     def forward(self, uid: str) -> bool:
         """Try once to send this utterance's line. True if Marlin took it (marker written).
@@ -115,13 +117,15 @@ class UtteranceStore:
                     return False
                 self._inflight.add(uid)
             try:
+                if self.is_forwarded(uid):  # a concurrent forward may have finished since the first check
+                    return True
                 d = json.loads(self._path(uid).read_bytes())
                 line = inbox_line(d["verb"], d["text"], uid).encode("utf-8")
                 req = urllib.request.Request(
                     self.inbox_url, data=line, method="POST",
                     headers={"Content-Type": "text/plain; charset=utf-8"})
                 with urllib.request.urlopen(req, timeout=FORWARD_TIMEOUT_S) as r:
-                    if r.status != 200:
+                    if r.status != 200:  # Marlin's /inbox answers 200 (contract); anything else is retried
                         return False
                 _atomic_write(self._marker(uid), b"")
                 return True

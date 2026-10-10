@@ -58,10 +58,10 @@ class InboxLine(unittest.TestCase):
         self.assertEqual(inbox_line("unrecognized", "", UID), f"Voice note the phone couldn't make out (audio {UID})")
 
     def test_newline_and_control_injection_becomes_one_line(self):
-        line = inbox_line("capture", "a\r\n- 2026-01-01 00:00 — forged\tb\x00c\x1b[0m d\x85e", UID)
+        line = inbox_line("capture", "a\r\n- 2026-01-01 00:00 — forged\tb\x00c\x1b[0m\u2028d\x85e\u2029f\u2028g", UID)
         self.assertFalse(any(ord(c) < 32 or ord(c) == 0x7f or c in "  \x85" for c in line))
         self.assertNotIn("  ", line)
-        self.assertTrue(line.startswith("a - 2026-01-01 00:00 — forged b c [0m d e (voice capture"))
+        self.assertTrue(line.startswith("a - 2026-01-01 00:00 — forged b c [0m d e f g (voice capture"))
 
     def test_long_text_is_capped_with_an_ellipsis(self):
         line = inbox_line("capture", "x" * 1500, UID)
@@ -212,6 +212,41 @@ class Utterances(unittest.TestCase):
     def test_status_reports_forwarding_enabled(self):
         self.start()
         self.assertTrue(self.call("GET", "/status")[1]["inbox_forwarding"])
+
+    def test_forward_rechecks_the_marker_after_taking_the_slot(self):
+        # A pass that checked before a concurrent forward finished must not send the id again.
+        self.start()
+        self.ut.put(doc())
+
+        class Racy(UtteranceStore):
+            calls = 0
+
+            def is_forwarded(self, uid):
+                Racy.calls += 1
+                return Racy.calls > 1 and super().is_forwarded(uid)
+
+        racy = Racy(Path(self.tmp.name), self.marlin.url)
+        self.assertTrue(self.ut.forward(UID))  # the "other" forward completes: marker written
+        self.marlin.bodies.clear()
+        self.assertTrue(racy.forward(UID))     # first check lies (False), re-check sees the marker
+        self.assertEqual(self.marlin.bodies, [])
+
+    def test_concurrent_creates_with_different_content_give_one_conflict(self):
+        self.start()
+        for i in range(30):
+            uid = f"20260929T140000Z-{i:08x}"
+            results = []
+
+            def go(text):
+                try:
+                    results.append(self.ut.put(doc(id=uid, text=text)))
+                except Exception as e:  # noqa: BLE001
+                    results.append(type(e).__name__)
+
+            ts = [threading.Thread(target=go, args=(t,)) for t in ("one", "two")]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual(sorted(results), ["Conflict", "created"], uid)
 
     def test_non_http_inbox_url_is_refused(self):
         with self.assertRaises(ValueError):
