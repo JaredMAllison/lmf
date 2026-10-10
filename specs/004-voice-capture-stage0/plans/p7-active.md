@@ -1,0 +1,54 @@
+# Plan 7 — Active: push-to-talk commands
+
+**Build step:** B7 (see `p1-core.md`). **Spec:** US6, FR-014, FR-028–FR-032; amends FR-001 and FR-031 (below).
+**Depends on:** plans 1–5 (built). Plan 6 (live feed) is **not** a prerequisite: Active needs only the on-device recognizer, which already exists for the day map's "elaborate" window (`ElaborateWindow.kt`).
+**Status:** draft, 2026-10-09. Awaiting operator sign-off on the open decisions.
+
+## Operator decision this plan rests on
+
+**Active is not a standing mode. Active is what push-to-talk does.** Operator, 2026-10-09: *"Lets proceed as intended. PTT mode = Active."* The standing modes become **Off and Passive**; a PTT press is an **Active utterance** in either. This answers the open question "what Active means as a standing mode, when PTT already works in every mode" (commands note) and amends:
+
+- **FR-001** — "three modes (Off, Passive, Active)" → two standing modes (Off, Passive) chosen only by the operator, plus Active utterances started only by the trigger.
+- **`wearable-adr-008`** §1 (three declared modes) — same amendment; the ADR is `proposed`, so it is amended in place with a dated note.
+- `Mode.ACTIVE` stays in the core as a **segment label** (`mode: active` on utterance segments) but can no longer be selected (`Select(ACTIVE)` is refused). `Config.activeEnabled` stays as the per-instance switch for PTT (FR-016).
+
+## ⚠️ Hardware finding that may amend FR-031
+
+FR-031 says the trigger opens the input **"for the duration of the hold"**. On this kit the PTT button is a **mute**: held = mic grounded (bench 2026-09-26; `Hardware/wearable-rig.md`). Holding it to talk would record silence. On the harness phone the button reaches Android as a **media button** (operator, 2026-10-09). So the trigger semantics are decided by **T0**, a measurement, before any trigger code:
+
+- **If** Android reports press and release as separate key events and the mic is live after release → **press-release starts an utterance; speech ends it** (a second press, or a silence timeout). FR-031 amended to "from the trigger until the utterance ends".
+- **If** the mic carries speech while held (the mute does not ground on the harness phone's jack) → keep FR-031 as written (hold to talk).
+
+## Scope
+
+**In:**
+1. **T0 — trigger measurement** on the harness phone: key events (down/up, keycode, repeat) and the mic signal while held and after release. Recorded in the vault.
+2. **Core: utterance session** (pure). States Idle → Listening → Recognizing → Responding → Idle, driven by trigger events, recognizer results, a silence/length timeout and barge-in (FR-032). Opens the input only for the utterance when the mode is Off (FR-031), marks the utterance segment declared, never changes the standing mode.
+3. **Core: verb parser** (pure). The fixed set from the commands note (operator, 2026-09-30): `capture <text>`, `status`, `time`, `map`, `task` ("what's next"), `mode passive` / `mode off`, `query <text>`. **Unmatched → inbox, verbatim, linked to its audio** (FR-028); never refused or executed speculatively. No verb deletes or overwrites (FR-029). `mode passive` goes through the guard like any Select.
+4. **Core: consent for Active** — see open decision O1.
+5. **App: trigger interface** (FR-014) with two implementations: the headset media button (a `MediaSession` held while the service runs) and the existing notification/quick-settings control as the soft trigger.
+6. **App: utterance capture** from the single input (FR-021): when Passive is running, the utterance is a span of the live stream (tee subscriber); when Off, the input opens for the utterance only. Utterance audio is its own segment (`mode: active`, `declared: true`), synced like any other.
+7. **App: recognition and response.** On-device recognizer on a tee subscriber (reuse `ElaborateWindow`'s recognizer setup); spoken replies through the existing `Speaker` with audio focus and barge-in (FR-032). `status`, `time`, `map` reuse the existing Quickhacks.
+8. **Base: `POST /utterance`** (token-authenticated, like `/segments`): stores the utterance record (text, verb, segment id) and, for `capture` and unmatched utterances, **forwards one line to Marlin's existing `POST /inbox`** on `:7832` (the inbox's single writer; one-line contract per `marlin-adr-056`), with the segment id as the audio link. Phone-side queue when the base is unreachable, announced (FR-030).
+9. **Device trials** on the harness phone.
+
+**Out:** `query` execution — it brings a model in (`wearable-adr-008` §4) and needs its own design (answer length, spoken reply, offline queue). In this plan `query <text>` is parsed and **saved to the inbox with a "query" tag**, and the phone says it was saved. `task` mutations (done/defer) stay in the seeded voice task walk.
+
+## Open decisions (operator)
+
+- **O1. Consent for Active.** Passive checks per-mic consent (FR-037); Active does not (carried from plan 5's final review). Default proposed: **Active obeys the same consent set** — a PTT utterance on an unconsented mic is refused with the reason. Alternative: PTT is always allowed because the operator is deliberately speaking.
+- **O2. How an utterance ends** (only if T0 says press-release): second press, silence timeout, or both. Default proposed: both — a second press ends it at once; otherwise 1.5 s of silence after speech, capped at 30 s.
+- **O3. `task` reply.** Default proposed: speak the next surfaced task's title only (brief), "elaborate" for its detail — the same brief-first rule as `map`.
+
+## Tasks (TDD for core)
+
+| # | Task | Where |
+|---|---|---|
+| T0 | Trigger measurement on the harness phone; amend FR-031 per result | device + spec |
+| T1 | Spec/ADR amendments: FR-001, FR-031 (per T0), ADR-008 note; `Select(ACTIVE)` refused | spec + core |
+| T2 | Utterance session state machine | core |
+| T3 | Verb parser + consent check for Active (O1) | core |
+| T4 | Base `POST /utterance` + forward to `:7832/inbox`; tests | base |
+| T5 | Trigger interface (media button + soft trigger) | app |
+| T6 | Utterance capture, recognition, response, queue | app |
+| T7 | Device trials: each verb, unmatched → inbox with audio link, barge-in, base down → queued and announced, Off-mode utterance leaves mode Off | device |
