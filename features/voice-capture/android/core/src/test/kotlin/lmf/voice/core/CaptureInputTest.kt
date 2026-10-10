@@ -1,34 +1,33 @@
 package lmf.voice.core
 
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CaptureInputTest {
-    @Test fun `with nothing plugged in there is no input to record from`() {
-        // Consent covers the throat mic, not the phone's own mic: refuse rather than fall back.
-        assertNull(consentedInput(listOf(InputKind.BUILT_IN, InputKind.BUILT_IN)))
+    @Test fun `with an external input pinned, the external route is allowed`() {
+        assertTrue(routeAllowed(pinnedExternal = true, routed = InputKind.EXTERNAL))
     }
 
-    @Test fun `with no inputs at all there is no input to record from`() {
-        assertNull(consentedInput(emptyList()))
+    @Test fun `with an external input pinned, a reroute to the built-in mic stops capture`() {
+        // Unplugging the jack makes Android reroute a live recording to the phone mic silently (FR-018).
+        assertFalse(routeAllowed(pinnedExternal = true, routed = InputKind.BUILT_IN))
     }
 
-    @Test fun `a plugged-in wired headset is chosen over the built-in mics`() {
-        assertEquals(2, consentedInput(listOf(InputKind.BUILT_IN, InputKind.OTHER, InputKind.WIRED_HEADSET, InputKind.BUILT_IN)))
+    @Test fun `with an external input pinned, any other route is refused`() {
+        assertFalse(routeAllowed(pinnedExternal = true, routed = InputKind.OTHER))
     }
 
-    @Test fun `other external inputs are not the throat mic and are refused`() {
-        // USB and Bluetooth inputs: no consent covers them yet.
-        assertNull(consentedInput(listOf(InputKind.OTHER)))
-        assertFalse(mayRecordFrom(InputKind.OTHER))
+    @Test fun `with the built-in mic pinned, the built-in route is allowed`() {
+        assertTrue(routeAllowed(pinnedExternal = false, routed = InputKind.BUILT_IN))
     }
 
-    @Test fun `audio routed to the built-in mic mid-recording must stop`() {
-        // Unplugging the jack makes Android reroute to the phone mic silently.
-        assertFalse(mayRecordFrom(InputKind.BUILT_IN))
-        assertTrue(mayRecordFrom(InputKind.WIRED_HEADSET))
+    @Test fun `with the built-in mic pinned, a reroute to an external input stops capture`() {
+        // A newly plugged-in mic must be declared before anything is recorded from it (FR-017).
+        assertFalse(routeAllowed(pinnedExternal = false, routed = InputKind.EXTERNAL))
+    }
+
+    @Test fun `with the built-in mic pinned, any other route is refused`() {
+        assertFalse(routeAllowed(pinnedExternal = false, routed = InputKind.OTHER))
     }
 }

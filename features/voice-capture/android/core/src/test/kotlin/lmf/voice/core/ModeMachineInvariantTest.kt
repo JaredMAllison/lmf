@@ -13,7 +13,11 @@ import kotlin.test.fail
  */
 class ModeMachineInvariantTest {
     private val conditions = listOf(true, false).flatMap { h -> listOf(true, false).map { Conditions(h, it) } }
-    private val configs = listOf(Config(), Config(true, false), Config(false, true), Config(true, true))
+    private val consent = setOf(MicType.OPEN, MicType.THROAT)
+    private val configs = listOf(
+        Config(), Config(true, false), Config(false, true), Config(true, true),
+        Config(true, true, consent), Config(true, true, setOf(MicType.THROAT)),
+    )
 
     private fun inputs(at: Long): List<Input> = listOf(
         Input.Toggle(at),

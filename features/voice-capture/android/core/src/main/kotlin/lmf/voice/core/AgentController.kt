@@ -19,14 +19,24 @@ class AgentController(
     private val home: HomeTracker,
     private val sink: EffectSink,
     nowMs: Long,
+    externalAttachedAtBoot: Boolean = false,
 ) {
-    var state: ModeState = ModeMachine.boot(nowMs)
+    var state: ModeState = ModeMachine.boot(nowMs, externalAttachedAtBoot)
         private set
     private var storageOk = true
 
     fun toggle(nowMs: Long) = apply(Input.Toggle(nowMs), nowMs)
 
     fun select(mode: Mode, nowMs: Long) = apply(Input.Select(mode, nowMs), nowMs)
+
+    /** An external audio input appeared (FR-017). */
+    fun attached(nowMs: Long) = apply(Input.Attached(nowMs), nowMs)
+
+    /** The external audio input went away (FR-018). */
+    fun detached(nowMs: Long) = apply(Input.Detached(nowMs), nowMs)
+
+    /** The operator says what the attached input is, optionally starting Passive in the same action (FR-019). */
+    fun declare(mic: MicType, andPassive: Boolean, nowMs: Long) = apply(Input.Declare(mic, andPassive, nowMs), nowMs)
 
     /** The periodic guard check. The service calls it every 5 s. */
     fun tick(nowMs: Long, storageOk: Boolean) {

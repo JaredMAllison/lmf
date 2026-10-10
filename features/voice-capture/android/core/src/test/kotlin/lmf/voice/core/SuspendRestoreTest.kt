@@ -9,7 +9,7 @@ import kotlin.test.assertTrue
 class SuspendRestoreTest {
     private val home = Conditions(atHome = true, storageOk = true)
     private val away = Conditions(atHome = false, storageOk = true)
-    private val cfg = Config(passiveEnabled = true, activeEnabled = true)
+    private val cfg = Config(passiveEnabled = true, activeEnabled = true, consentedMics = setOf(MicType.OPEN, MicType.THROAT))
 
     private fun run(s: ModeState, i: Input, c: Conditions = home) = ModeMachine.step(s, i, c, cfg)
     private fun passiveAt(ms: Long) = run(ModeMachine.boot(0), Input.Toggle(ms)).state
@@ -88,5 +88,24 @@ class SuspendRestoreTest {
     @Test fun `the display says a suspended choice will come back`() {
         val left = run(passiveAt(1_000), Input.Tick(2_000), c = away).state
         assertTrue(ModeDisplay.detail(left, atHome = false).contains("Passive resumes when the base answers"))
+    }
+
+    @Test fun `withdrawing consent stops a running passive and suspends it`() {
+        val t = ModeMachine.step(passiveAt(1_000), Input.Tick(2_000), home, cfg.copy(consentedMics = emptySet()))
+        assertEquals(Mode.OFF, t.state.mode)
+        assertEquals(OffCause.MIC_NOT_CONSENTED, t.state.cause)
+        assertEquals(Mode.PASSIVE, t.state.suspended)
+        assertEquals(listOf(Effect.StopCapture, Effect.SealSegment, Effect.Announce(OffCause.MIC_NOT_CONSENTED)), t.effects)
+    }
+
+    @Test fun `consent coming back restores the suspended passive, announced`() {
+        val withdrawn = ModeMachine.step(passiveAt(1_000), Input.Tick(2_000), home, cfg.copy(consentedMics = emptySet())).state
+        val back = run(withdrawn, Input.Tick(3_000))
+        assertEquals(Mode.PASSIVE, back.state.mode)
+        assertEquals(Effect.StartCapture(Mode.PASSIVE, MicType.OPEN), back.effects[0])
+        val restored = back.effects[1] as Effect.Restored
+        assertEquals(OffCause.MIC_NOT_CONSENTED, restored.pausedBy)
+        assertTrue(restored.message.startsWith("Consent given: Passive resumed."))
+        assertTrue(restored.message.contains("the mic consent setting paused it"))
     }
 }

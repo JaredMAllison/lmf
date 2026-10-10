@@ -6,7 +6,7 @@ import kotlin.test.assertEquals
 class ModeMachineTest {
     private val home = Conditions(atHome = true, storageOk = true)
     private val away = Conditions(atHome = false, storageOk = true)
-    private val cfg = Config(passiveEnabled = true, activeEnabled = true)
+    private val cfg = Config(passiveEnabled = true, activeEnabled = true, consentedMics = setOf(MicType.OPEN, MicType.THROAT))
 
     private fun run(s: ModeState, i: Input, c: Conditions = home, config: Config = cfg) = ModeMachine.step(s, i, c, config)
 
@@ -154,7 +154,7 @@ class ModeMachineTest {
     @Test fun `refusing a switch while recording does not claim to be off`() {
         // Review finding: Passive running, Active disabled. Recording carries on, so the
         // operator must not be told "Off".
-        val passiveOnly = Config(passiveEnabled = true, activeEnabled = false)
+        val passiveOnly = cfg.copy(activeEnabled = false)
         val passive = run(ModeMachine.boot(0), Input.Toggle(1), config = passiveOnly).state
         val t = run(passive, Input.Select(Mode.ACTIVE, 2), config = passiveOnly)
         assertEquals(Mode.PASSIVE, t.state.mode)

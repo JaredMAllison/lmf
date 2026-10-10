@@ -20,6 +20,7 @@ enum class OffCause(val message: String) {
     MIC_ATTACHED("Off: a new mic was plugged in. Declare it to resume."),
     STORAGE_FULL("Off: phone storage is full."),
     DISABLED("Off: that mode is not enabled for this instance."),
+    MIC_NOT_CONSENTED("Off: Passive isn't allowed on this mic. Allow it in Settings."),
 }
 
 data class ModeState(
@@ -43,5 +44,13 @@ data class ModeState(
 /** What the world looks like at the moment of a step. Supplied by the platform layer. */
 data class Conditions(val atHome: Boolean, val storageOk: Boolean)
 
-/** Instance configuration. Everything is disabled by default (FR-016). */
-data class Config(val passiveEnabled: Boolean = false, val activeEnabled: Boolean = false)
+/**
+ * Instance configuration. Everything is disabled by default (FR-016), and no mic is consented
+ * to until the household says so (FR-037).
+ */
+data class Config(
+    val passiveEnabled: Boolean = false,
+    val activeEnabled: Boolean = false,
+    /** Mic types Passive may run on. UNKNOWN is checked as OPEN (FR-011). */
+    val consentedMics: Set<MicType> = emptySet(),
+)

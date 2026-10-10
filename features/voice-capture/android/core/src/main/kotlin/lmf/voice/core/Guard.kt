@@ -10,6 +10,11 @@ object Guard {
         if (mode == Mode.OFF) return null
         val enabled = if (mode == Mode.PASSIVE) cfg.passiveEnabled else cfg.activeEnabled
         if (!enabled) return OffCause.DISABLED
+        if (mode == Mode.PASSIVE) {
+            // FR-037: consent is per mic type; an undeclared mic is held to the open mic's (FR-011).
+            val effective = if (mic == MicType.UNKNOWN) MicType.OPEN else mic
+            if (effective !in cfg.consentedMics) return OffCause.MIC_NOT_CONSENTED
+        }
         if (!c.storageOk) return OffCause.STORAGE_FULL
         if (c.atHome) return null
         return when (mic) {

@@ -47,6 +47,7 @@ sealed interface Effect {
             val (lead, what) = when (pausedBy) {
                 OffCause.STORAGE_FULL -> "Storage available again" to "a full disk"
                 OffCause.DISABLED -> "Re-enabled" to "the setting"
+                OffCause.MIC_NOT_CONSENTED -> "Consent given" to "the mic consent setting"
                 // Say what the phone observed, not a guess at why: it can't tell leaving home from the base going down.
                 else -> "Base answering again" to "the base not answering (counts as away)"
             }
@@ -107,7 +108,7 @@ object ModeMachine {
     }
 
     /** The guard Offs that suspend a choice rather than cancel it (wearable-adr-012). */
-    private val SUSPENDING = setOf(OffCause.AWAY_FROM_HOME, OffCause.UNKNOWN_MIC, OffCause.STORAGE_FULL, OffCause.DISABLED)
+    private val SUSPENDING = setOf(OffCause.AWAY_FROM_HOME, OffCause.UNKNOWN_MIC, OffCause.STORAGE_FULL, OffCause.DISABLED, OffCause.MIC_NOT_CONSENTED)
 
     /**
      * lmf-adr-031: when the constraint that suspended the operator's choice lifts, the choice comes

@@ -1,18 +1,14 @@
 package lmf.voice.core
 
-/** An audio input, as far as consent is concerned. */
-enum class InputKind { BUILT_IN, WIRED_HEADSET, OTHER }
+/** What an audio input is, as far as routing is concerned. The app maps wired and USB headsets to EXTERNAL. */
+enum class InputKind { BUILT_IN, EXTERNAL, OTHER }
 
-/*
- * Until plan 5 lets the operator declare a mic, capture records only from a wired headset.
- * The household consented to the throat mic, which plugs into a 3.5 mm jack as one, and not
- * to the phone's own mic (2026-09-30). So with no headset there is nothing to record from:
- * refuse, never fall back to the built-in mic.
+/**
+ * Whether audio arriving on [routed] may be recorded, given what capture was pinned to: an
+ * external input when [pinnedExternal], the built-in mic otherwise. Anything else, including
+ * [InputKind.OTHER], is refused. Checked again on every reroute: Android silently reroutes a
+ * live recording when a mic is unplugged, so this is what enforces FR-018's "stop capture
+ * before any frame from a different input is written".
  */
-
-/** The index of the input to record from, or null to refuse. */
-fun consentedInput(inputs: List<InputKind>): Int? =
-    inputs.indexOfFirst(::mayRecordFrom).takeIf { it >= 0 }
-
-/** Whether audio arriving from this input may be recorded; checked again on every reroute. */
-fun mayRecordFrom(kind: InputKind): Boolean = kind == InputKind.WIRED_HEADSET
+fun routeAllowed(pinnedExternal: Boolean, routed: InputKind): Boolean =
+    routed == if (pinnedExternal) InputKind.EXTERNAL else InputKind.BUILT_IN
