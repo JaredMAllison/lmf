@@ -101,6 +101,8 @@ Someone asks about the recording. The operator says the disclosure phrase, shows
 
 ### User Story 6 — Active: press, speak, it happens (Priority: P2)
 
+*(2026-10-10: on this kit the button grounds the mic while held, so read "hold" below as "press, then speak"; FR-031.)*
+
 The operator holds the kit's PTT, says "capture: ring Skyline about the November date", releases, and hears a short confirmation in the earpiece.
 
 **Why this priority**: Active is what makes the rig an assistant rather than a recorder. It is scoped tightly on purpose — a fixed verb set, no model in the loop.
@@ -145,7 +147,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 
 ### Functional Requirements — modes and guard
 
-- **FR-001**: The system MUST offer three modes (Off, Passive, Active) chosen only by the operator. It MUST never enter Passive or Active on its own, **except to restore exactly the mode the operator chose, after a guard suspended it** (FR-036; `wearable-adr-012`, `lmf-adr-031`).
+- **FR-001**: *(Amended 2026-10-10, plan 7: operator, "PTT mode = Active.")* The system MUST offer two standing modes (Off, Passive) chosen only by the operator, plus **Active utterances**, each started only by the trigger (FR-031); an utterance never changes the standing mode. `active` remains a segment label. It MUST never enter Passive or start an utterance on its own, **except to restore exactly the mode the operator chose, after a guard suspended it** (FR-036; `wearable-adr-012`, `lmf-adr-031`).
 - **FR-002**: The system MUST allow switching between Off and Passive with one operator action. A quick-settings tile or notification action is acceptable; the phone's side button is preferred if bindable without paid software.
 - **FR-003**: The current mode MUST be visible without unlocking the phone or opening an app.
 - **FR-004**: In Passive, the system MUST keep all captured audio. It MUST NOT depend on the operator declaring what to keep.
@@ -157,8 +159,8 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - **FR-017**: Mic identity MUST be **declared by the operator** at attach time. The system MUST NOT infer identity from the port, from signal characteristics, or from history.
 - **FR-018**: On device detachment the system MUST, in order: stop capture before any frame from a different input is written; seal and queue the current segment; revoke the declared identity; set the mode to Off; announce the reason. This MUST hold even where the guard would permit Passive on the fallback mic.
 - **FR-019**: On reattachment the system MUST offer a single action that both declares the mic and sets Passive. Declining MUST leave the mode Off with the mic declared.
-- **FR-037**: *(Added 2026-10-09, plan 5.)* Passive MUST run only on a mic type the instance has consented to. The consent set MUST default to empty. A refusal or stop for lack of consent MUST name the reason. UNKNOWN counts as OPEN (FR-011). Household consent is given per mic (`wearable-adr-008` §7): the 2026-09-30 consent covered the throat mic only.
-- **FR-020**: *(Amended 2026-09-30, `wearable-adr-012`.)* An **operator** Off MUST be sticky: nothing but the operator raises it. A **guard-forced** Off for `AWAY_FROM_HOME`, `UNKNOWN_MIC`, `STORAGE_FULL`, `DISABLED` or `MIC_NOT_CONSENTED` (2026-10-09, plan 5) suspends the operator's mode instead (FR-036). A detach- or attach-forced Off clears it, because the mic changed.
+- **FR-037**: *(Added 2026-10-09, plan 5.)* Passive MUST run only on a mic type the instance has consented to. The consent set MUST default to empty. A refusal or stop for lack of consent MUST name the reason. UNKNOWN counts as OPEN (FR-011). Household consent is given per mic (`wearable-adr-008` §7): the 2026-09-30 consent covered the throat mic only. *(2026-10-10, plan 7 O1)* The consent set governs Passive only: an Active utterance is allowed on any mic, because the press is the operator's consent act (operator: "PTT is always allowed because I am actively pressing the button.").
+- **FR-020**: *(Amended 2026-09-30, `wearable-adr-012`.)* An **operator** Off MUST be sticky: nothing but the operator raises it. A **guard-forced** Off for `AWAY_FROM_HOME`, `UNKNOWN_MIC`, `STORAGE_FULL`, `DISABLED`, `MIC_NOT_CONSENTED` (2026-10-09, plan 5) or `MIC_UNDECLARED` (2026-10-10) suspends the operator's mode instead (FR-036). A detach- or attach-forced Off clears it, because the mic changed.
 
 - **FR-036**: When the condition behind a suspending guard Off lifts, the system MUST restore the suspended mode, after re-checking every guard condition, and MUST announce what was restored, how long ago the operator chose it, and what had paused it (`lmf-adr-031` rules 3 and 7). An operator Off, a mic change or a restart MUST clear any suspension. Push-to-talk at home MUST also resume a pending suspension (plan 7, with the trigger).
 
@@ -187,7 +189,7 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - **FR-028**: Active MUST match utterances against a fixed, pre-authorized verb set. Any utterance that matches no verb MUST be appended verbatim to `Inbox.md` and linked to its audio. An unmatched utterance MUST NOT be refused, discarded, or executed speculatively.
 - **FR-029**: No verb in the set may delete or overwrite. Every verb MUST append or set a field.
 - **FR-030**: Utterance parsing MUST happen on the phone. Verbs requiring the base MUST queue when the base is unreachable, and the queue MUST be announced (`wearable-adr-001`, `wearable-adr-003`).
-- **FR-031**: The Active trigger MUST function while the mode is Off. It MUST open the input only for the duration of the hold, mark the resulting segment declared, and MUST NOT change the mode.
+- **FR-031**: *(Amended 2026-10-10, plan 7 T0: the kit's button grounds the mic while held, so hold-to-talk records silence.)* The Active trigger MUST function in any standing mode, including Off. **A press (down and up) starts an utterance; the utterance ends at a second press, or 1.5 s of silence after speech, or 30 s, whichever is first.** It MUST open the input only for the utterance, mark the resulting segment declared, and MUST NOT change the mode.
 - **FR-032**: *(Amended 2026-10-01, day map design.)* The system MUST hold audio focus while a spoken response plays and MUST release it when the response completes **or is interrupted**. A trigger press during a spoken response MUST stop it at once and start nothing else (barge-in).
 
 ### Functional Requirements — the Live Privacy Feed
@@ -231,6 +233,8 @@ The capture agent survives a full day and an overnight idle on the Galaxy A16 wi
 - Transcript processing (deciding what moves from transcripts into the inbox or vault) is a separate, later feature.
 
 ## Revision history
+
+- **2026-10-10** — Plan 7: FR-001 amended (two standing modes; Active is what the trigger does), FR-031 amended (press, then speak; ends at a second press, 1.5 s of silence after speech, or 30 s), FR-037 noted (consent governs Passive only), FR-020 list gains `MIC_UNDECLARED`.
 
 - **2026-10-01** — FR-032 amended: barge-in (any trigger press stops a spoken response; focus released on completion or interruption). Day map, phone side designed in `2026-10-01-day-map-phone-design.md`: a hold slot (`map`, `status`, `time`), the cockpit's `/api/map` spoken after the phone's live line, a cache spoken age first, and an on-device "elaborate" window.
 - **2026-10-09** — FR-037 added: Passive needs per-mic consent, empty by default (plan 5).
