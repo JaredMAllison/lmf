@@ -36,6 +36,9 @@ class SettingsActivity : Activity() {
         }
         val slot = EditText(this).apply { hint = "Hold runs: " + Quickhacks.names.joinToString(", "); setText(prefs.holdSlot) }
         val passive = Switch(this).apply { text = "Passive enabled (consent obtained)"; isChecked = prefs.passiveEnabled }
+        // Per-mic consent (FR-037): Passive runs only on a mic type consented here.
+        val consentThroat = Switch(this).apply { text = "Passive allowed on the throat mic"; isChecked = prefs.consentThroat }
+        val consentOpen = Switch(this).apply { text = "Passive allowed on an open mic (the phone's or another)"; isChecked = prefs.consentOpen }
         val status = TextView(this)
         val save = Button(this).apply {
             text = "Save"
@@ -43,6 +46,8 @@ class SettingsActivity : Activity() {
                 prefs.baseUrl = url.text.toString()
                 prefs.token = token.text.toString()
                 prefs.passiveEnabled = passive.isChecked
+                prefs.consentThroat = consentThroat.isChecked
+                prefs.consentOpen = consentOpen.isChecked
                 prefs.cockpitUrl = cockpitUrl.text.toString()
                 prefs.cockpitUser = cockpitUser.text.toString()
                 prefs.cockpitPassword = cockpitPassword.text.toString()
@@ -62,7 +67,7 @@ class SettingsActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 96, 48, 48)
-            listOf(url, token, passive, cockpitUrl, cockpitUser, cockpitPassword, slot, save, start, stop, status).forEach(::addView)
+            listOf(url, token, passive, consentThroat, consentOpen, cockpitUrl, cockpitUser, cockpitPassword, slot, save, start, stop, status).forEach(::addView)
         })
     }
 

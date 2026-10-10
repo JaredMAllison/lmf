@@ -2,6 +2,7 @@ package lmf.voice.app
 
 import android.content.Context
 import lmf.voice.core.Config
+import lmf.voice.core.MicType
 
 /** Instance configuration on the phone. Everything is off until the operator turns it on (FR-016). */
 class Prefs(context: Context) {
@@ -37,5 +38,21 @@ class Prefs(context: Context) {
         get() = p.getString("hold_slot", "map") ?: "map"
         set(v) = p.edit().putString("hold_slot", v.trim().lowercase()).apply()
 
-    fun config() = Config(passiveEnabled = passiveEnabled, activeEnabled = false)
+    /** Per-mic consent: which mic types Passive may run on (FR-037). */
+    var consentThroat: Boolean
+        get() = p.getBoolean("consent_throat", false)
+        set(v) = p.edit().putBoolean("consent_throat", v).apply()
+
+    var consentOpen: Boolean
+        get() = p.getBoolean("consent_open", false)
+        set(v) = p.edit().putBoolean("consent_open", v).apply()
+
+    fun config() = Config(
+        passiveEnabled = passiveEnabled,
+        activeEnabled = false,
+        consentedMics = buildSet {
+            if (consentThroat) add(MicType.THROAT)
+            if (consentOpen) add(MicType.OPEN)
+        },
+    )
 }

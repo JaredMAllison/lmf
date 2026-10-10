@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -19,6 +20,7 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.service.quicksettings.TileService
 import java.util.concurrent.Executors
 import java.io.File
@@ -33,8 +35,7 @@ import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
-import lmf.voice.core.consentedInput
-import lmf.voice.core.mayRecordFrom
+import lmf.voice.core.routeAllowed
 
 /**
  * The capture agent. A microphone-type foreground service that owns the mode machine on one
@@ -47,9 +48,13 @@ class CaptureService : Service(), EffectSink {
         const val ACTION_START = "lmf.voice.START"
         const val ACTION_TOGGLE = "lmf.voice.TOGGLE"
         const val ACTION_STOP = "lmf.voice.STOP"
+        const val ACTION_DECLARE = "lmf.voice.DECLARE"
         private const val NOTE_ONGOING = 1
         private const val NOTE_ALERT = 2
         private const val NOTE_KEPT = 3 // its own slot, so other alerts can't overwrite it
+        private const val NOTE_DECLARE = 4
+        private const val TAG = "VoiceDevice"
+        private const val REROUTE_GRACE_MS = 1_000L
         private const val TICK_MS = 5_000L
         private const val PROBE_MS = 10_000L
         private const val LIVENESS_MS = 60_000L
@@ -95,6 +100,7 @@ class CaptureService : Service(), EffectSink {
     private lateinit var wakeLock: PowerManager.WakeLock
     private var tee: FrameTee? = null
     private var captureThread: Thread? = null
+    private var captureGen = 0 // agent thread only: which capture a delayed reroute check belongs to
     private lateinit var writer: OpusSegmentWriter
     private lateinit var sync: SegmentSync
 
@@ -115,7 +121,11 @@ class CaptureService : Service(), EffectSink {
         nm.createNotificationChannel(NotificationChannel("alerts", "Mode changes", NotificationManager.IMPORTANCE_HIGH))
         thread = HandlerThread("voice-agent").also { it.start() }
         agent = Handler(thread.looper)
-        agent.post { controller = AgentController({ prefs.config() }, HomeTracker(), this, now()) }
+        agent.post {
+            val external = externalInputPresent()
+            Log.i(TAG, "boot: external input present=$external")
+            controller = AgentController({ prefs.config() }, HomeTracker(), this, now(), externalAttachedAtBoot = external)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -136,8 +146,16 @@ class CaptureService : Service(), EffectSink {
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
                 agent.post(syncLoop)
+                agent.post {
+                    // An input already plugged in at start still needs declaring (FR-017, FR-019).
+                    if (externalInputPresent()) promptDeclare()
+                    // Android calls onAudioDevicesAdded once with every current device; a repeat
+                    // attach is ignored by the mode machine.
+                    getSystemService(AudioManager::class.java).registerAudioDeviceCallback(deviceWatch, agent)
+                }
             }
             ACTION_TOGGLE -> agent.post { controller.toggle(now()) }
+            ACTION_DECLARE -> intent?.let(::declareFrom)
             ACTION_STOP -> agent.post {
                 if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -150,6 +168,7 @@ class CaptureService : Service(), EffectSink {
 
     override fun onDestroy() {
         agent.removeCallbacksAndMessages(null)
+        getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(deviceWatch)
         stopCapture()
         if (wakeLock.isHeld) wakeLock.release()
         current = null
@@ -161,6 +180,37 @@ class CaptureService : Service(), EffectSink {
     }
 
     private fun now() = SystemClock.elapsedRealtime() // monotonic, per HomeTracker's contract
+
+    // --- Device watch (US4): runs on the agent thread ---------------------------------------------
+
+    private val deviceWatch = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) {
+            val inputs = added.filter { it.isSource }
+            inputs.forEach { Log.i(TAG, "added: type=${it.type} kind=${inputKind(it)}") }
+            if (inputs.any { inputKind(it) == InputKind.EXTERNAL }) controller.attached(now())
+        }
+
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
+            removed.filter { it.isSource }.forEach { Log.i(TAG, "removed: type=${it.type} kind=${inputKind(it)}") }
+            if (!externalInputPresent()) controller.detached(now()) // FR-018; a no-op if none was attached
+        }
+    }
+
+    private fun inputs() = getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
+
+    private fun externalInputPresent() = inputs().any { inputKind(it) == InputKind.EXTERNAL }
+
+    /** A tap on the declare prompt (FR-019). Only this app can send it: the service is not exported. */
+    private fun declareFrom(intent: Intent) {
+        val mic = MicType.entries.firstOrNull { it.name == intent.getStringExtra("mic") }
+        if (mic == null || mic == MicType.UNKNOWN) return
+        val passive = intent.getBooleanExtra("passive", false)
+        agent.post {
+            Log.i(TAG, "declare: mic=$mic passive=$passive")
+            controller.declare(mic, passive, now())
+        }
+        getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
+    }
 
     private val tickLoop = object : Runnable {
         override fun run() {
@@ -206,10 +256,11 @@ class CaptureService : Service(), EffectSink {
         when (effect) {
             // If the mic can't open, the mode must not keep claiming to record (SC-003). Posted,
             // not called, because we are inside the controller's effect loop.
-            is Effect.StartCapture -> if (!startCapture()) agent.post { controller.select(Mode.OFF, now()) }
+            is Effect.StartCapture -> if (!startCapture(effect.mic)) agent.post { controller.select(Mode.OFF, now()) }
             Effect.StopCapture -> stopCapture()
             Effect.SealSegment -> writer.seal() // always after StopCapture, so the capture thread is gone
-            Effect.RevokeIdentity, Effect.PromptDeclare -> {} // plan 5: device watch
+            Effect.PromptDeclare -> promptDeclare()
+            Effect.RevokeIdentity -> getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
             is Effect.Announce -> alert(effect.cause.message)
             is Effect.Refused -> alert(effect.message)
             // lmf-adr-031 rule 7: a restore is always disclosed — what came back, chosen when, paused by what.
@@ -240,19 +291,24 @@ class CaptureService : Service(), EffectSink {
 
     // --- Capture --------------------------------------------------------------------------------
 
-    /** Open the mic and start the capture thread. False if the mic could not be opened. */
-    private fun startCapture(): Boolean {
+    /**
+     * Open the mic and start the capture thread. False if the mic could not be opened.
+     *
+     * Capture follows the declared state (FR-017): pinned to the external input while one is
+     * attached, else to the phone's own mic, and the segment is labelled with the declared [mic].
+     */
+    private fun startCapture(mic: MicType): Boolean {
         val state = controller.state
-        // Throat mic or nothing (core CaptureInput): find the wired headset before opening anything.
-        val inputs = getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
-        val input = consentedInput(inputs.map { inputKind(it) })?.let { inputs[it] }
+        val pinnedExternal = state.externalAttached
+        val wanted = if (pinnedExternal) InputKind.EXTERNAL else InputKind.BUILT_IN
+        val input = inputs().firstOrNull { inputKind(it) == wanted }
+        Log.i(TAG, "pin: want=$wanted found=${input?.type} mic=$mic mode=${state.mode}")
         if (input == null) {
-            alert("Can't record: the throat mic isn't plugged in, and the phone's own mic isn't allowed. Recording is Off.")
+            alert("Can't record: the mic is unavailable. Recording is Off.")
             return false
         }
         try {
-            // Labelled THROAT because the input is pinned to the wired headset, not declared (plan 5).
-            writer.open(MicType.THROAT, state.mode, declared = false)
+            writer.open(mic, state.mode, declared = false)
         } catch (e: Exception) {
             alert("Can't record: this phone has no usable Opus encoder (${e.javaClass.simpleName}). Recording is Off.")
             return false
@@ -280,13 +336,23 @@ class CaptureService : Service(), EffectSink {
             return false
         }
         record.setPreferredDevice(input)
-        // Unplugging the jack reroutes a live recording to the phone's mic without asking.
-        // The flag stops frames reaching the file at once; captureFailed then turns it Off.
+        val gen = ++captureGen
+        // Unplugging reroutes a live recording to another mic without asking. The flag stops
+        // frames reaching the file at once. The device callback's detach normally follows and
+        // turns capture Off with the spec's reason (FR-018); if it hasn't within a second, this
+        // capture fails on its own.
         val rerouted = java.util.concurrent.atomic.AtomicBoolean(false)
         val onRoute = android.media.AudioRouting.OnRoutingChangedListener { r ->
-            val now = r.routedDevice ?: return@OnRoutingChangedListener
-            if (!mayRecordFrom(inputKind(now)) && rerouted.compareAndSet(false, true)) {
-                captureFailed("Recording stopped: the throat mic was unplugged.")
+            val routed = r.routedDevice ?: return@OnRoutingChangedListener
+            val allowed = routeAllowed(pinnedExternal, inputKind(routed))
+            Log.i(TAG, "route: type=${routed.type} kind=${inputKind(routed)} pinnedExternal=$pinnedExternal allowed=$allowed")
+            if (!allowed && rerouted.compareAndSet(false, true)) {
+                agent.postDelayed({
+                    if (captureGen == gen && captureThread != null) {
+                        Log.i(TAG, "reroute: no detach within ${REROUTE_GRACE_MS} ms, failing capture")
+                        captureFailed("Recording stopped: the phone switched to a different mic.")
+                    }
+                }, REROUTE_GRACE_MS)
             }
         }
         record.addOnRoutingChangedListener(onRoute, agent)
@@ -298,9 +364,10 @@ class CaptureService : Service(), EffectSink {
             try {
                 record.startRecording()
                 val routed = record.routedDevice
-                if (routed != null && !mayRecordFrom(inputKind(routed))) {
+                if (routed != null && !routeAllowed(pinnedExternal, inputKind(routed))) {
                     rerouted.set(true)
-                    agent.post { captureFailed("Recording stopped: the phone would not route to the throat mic.") }
+                    Log.i(TAG, "route at start: type=${routed.type} kind=${inputKind(routed)} not allowed")
+                    agent.post { captureFailed("Recording stopped: the phone would not route to that mic.") }
                 } else if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     agent.post { captureFailed("Recording stopped: the microphone would not start.") }
                 } else {
@@ -327,9 +394,10 @@ class CaptureService : Service(), EffectSink {
         return true
     }
 
+    /** Only input devices are passed here (isSource). */
     private fun inputKind(d: AudioDeviceInfo) = when (d.type) {
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE -> InputKind.EXTERNAL
         AudioDeviceInfo.TYPE_BUILTIN_MIC -> InputKind.BUILT_IN
-        AudioDeviceInfo.TYPE_WIRED_HEADSET -> InputKind.WIRED_HEADSET
         else -> InputKind.OTHER
     }
 
@@ -358,6 +426,28 @@ class CaptureService : Service(), EffectSink {
             .setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Toggle", toggle).build())
             .build()
+    }
+
+    /** "What is it?" for a newly plugged-in input. Recording stays Off until it is answered (FR-019). */
+    private fun promptDeclare() {
+        Log.i(TAG, "prompt: declare")
+        fun answer(label: String, mic: MicType, passive: Boolean, requestCode: Int): Notification.Action {
+            val pi = PendingIntent.getService(this, requestCode,
+                Intent(this, CaptureService::class.java).setAction(ACTION_DECLARE)
+                    .putExtra("mic", mic.name).putExtra("passive", passive),
+                PendingIntent.FLAG_IMMUTABLE)
+            return Notification.Action.Builder(null, label, pi).build()
+        }
+        getSystemService(NotificationManager::class.java).notify(NOTE_DECLARE,
+            Notification.Builder(this, "alerts")
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentTitle("Mic plugged in")
+                .setContentText("What is it? Recording stays Off until you say.")
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(answer("Throat mic + Passive", MicType.THROAT, true, 11))
+                .addAction(answer("Throat mic", MicType.THROAT, false, 12))
+                .addAction(answer("Open mic", MicType.OPEN, false, 13))
+                .build())
     }
 
     private fun keptAlert(text: String) = alert(text, NOTE_KEPT)
