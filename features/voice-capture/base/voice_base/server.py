@@ -6,7 +6,9 @@
     GET  /segments/<id>            {"id", "received"}; the receipt the phone deletes on (FR-006)
     POST /liveness                 {"agent", "mode"}; recorded with the base's own clock
     GET  /liveness/gaps?since_ms=&threshold_ms=   gaps up to now, including a current lapse
-    GET  /status                   the transcription worker's last good pass and last error
+    POST /utterance                a spoken inbox command; stored, then forwarded to Marlin's /inbox
+    GET  /status                   the transcription worker's last good pass and last error, and
+                                   the inbox forwarder's backlog
 
 Everything except /health needs "Authorization: Bearer <token>". The LAN is reachable over
 WireGuard from anywhere (wearable-adr-010), so network position is not authentication.
@@ -20,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .liveness import gaps
 from .segments import InvalidSegment
+from .utterances import validate as validate_utterance
 from .store import Conflict
 
 MAX_AUDIO_BYTES = 64 * 1024 * 1024  # a 1-hour segment at 24 kbps is about 11 MB
@@ -31,7 +34,7 @@ def now_ms() -> int:
     return int(time.time() * 1000)
 
 
-def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 60):
+def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 60, utterances=None):
     expected = f"Bearer {token}".encode()
     handler_timeout = timeout
 
@@ -84,7 +87,11 @@ def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 
                     return self._send(400, {"error": str(e)})
             if url.path == "/status":
                 worker = {"last_ok_ms": status.last_ok_ms, "last_error": status.last_error} if status else None
-                return self._send(200, {"worker": worker})
+                body = {"worker": worker}
+                if utterances:
+                    body["utterances_pending"] = len(utterances.pending())
+                    body["inbox_forwarding"] = utterances.forwarding
+                return self._send(200, body)
             if url.path == "/liveness/gaps":
                 q = parse_qs(url.query)
                 try:
@@ -125,11 +132,14 @@ def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 
         def do_POST(self):
             if not self._authorized():
                 return
-            if urlparse(self.path).path != "/liveness":
+            path = urlparse(self.path).path
+            if path not in ("/liveness", "/utterance") or (path == "/utterance" and not utterances):
                 return self._send(404, {"error": "not found"})
             n = self._length(MAX_JSON_BYTES)
             if n is None:
                 return
+            if path == "/utterance":
+                return self._utterance(self.rfile.read(n))
             try:
                 doc = json.loads(self.rfile.read(n))
                 agent, mode = doc["agent"], doc["mode"]
@@ -140,11 +150,27 @@ def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 
             store.record_liveness(clock(), agent, mode)
             self._send(200, {"recorded": True})
 
+        def _utterance(self, raw: bytes):
+            try:
+                d = validate_utterance(json.loads(raw))
+            except (ValueError, InvalidSegment) as e:  # JSONDecodeError is a ValueError
+                msg = str(e) if isinstance(e, InvalidSegment) else "body must be JSON"
+                return self._send(400, {"error": msg})
+            try:
+                result = utterances.put(d)
+            except Conflict as e:
+                return self._send(409, {"error": str(e)})
+            # One synchronous try so the common case answers "forwarded": true; a failure here
+            # is not the phone's problem, the forwarder pass retries.
+            forwarded = utterances.forward(d["id"])
+            self._send(201 if result == "created" else 200,
+                       {"id": d["id"], "result": result, "forwarded": forwarded})
+
     return Handler
 
 
 def make_server(store, token: str, host: str = "0.0.0.0", port: int = 7840, clock=now_ms, status=None,
-                timeout: float = 60):
+                timeout: float = 60, utterances=None):
     if not token or len(token) < 32:
         raise ValueError("refusing to start: the token must be at least 32 characters")
-    return ThreadingHTTPServer((host, port), make_handler(store, token, clock, status, timeout))
+    return ThreadingHTTPServer((host, port), make_handler(store, token, clock, status, timeout, utterances))

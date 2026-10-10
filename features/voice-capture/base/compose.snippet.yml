@@ -6,10 +6,13 @@
       - VOICE_BASE_TOKEN_FILE=/run/secrets/voice-base-token
       - VOICE_BASE_PORT=7840
       - VOICE_BASE_MODEL=small
+      - VOICE_BASE_INBOX_URL=http://host.docker.internal:7832/inbox   # Marlin's inbox (single writer)
     volumes:
       - /home/jared/Documents/vault/voice:/data            # outside the vault (FR-008)
       - /home/jared/.config/voice-base/token:/run/secrets/voice-base-token:ro
       - voice-base-models:/models
     ports:
       - "7840:7840"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
