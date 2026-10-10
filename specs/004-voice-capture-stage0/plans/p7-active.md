@@ -2,7 +2,7 @@
 
 **Build step:** B7 (see `p1-core.md`). **Spec:** US6, FR-014, FR-028–FR-032; amends FR-001 and FR-031 (below).
 **Depends on:** plans 1–5 (built). Plan 6 (live feed) is **not** a prerequisite: Active needs only the on-device recognizer, which already exists for the day map's "elaborate" window (`ElaborateWindow.kt`).
-**Status:** draft, 2026-10-09. T0 done (press, then speak); O1 and O3 decided; O2 open.
+**Status:** draft, 2026-10-09. T0 done (press, then speak); O1, O2 and O3 decided; awaiting operator sign-off.
 
 ## Operator decision this plan rests on
 
@@ -50,7 +50,7 @@ Voice at −17 to −35 dBFS either side; the transcript skips both spans. Down 
 ## Open decisions (operator)
 
 - ✅ **O1. Consent for Active — decided 2026-10-09: PTT is always allowed.** Operator, verbatim: *"PTT is always allowed because I am actively pressing the button. I will have made the consent call prior to pushing it."* The per-mic consent set (FR-037) governs Passive only; the press itself is the consent act. `activeEnabled` (FR-016) still gates PTT per instance. To record in the spec as a note on FR-037 (T1).
-- **O2. How an utterance ends** (only if T0 says press-release): second press, silence timeout, or both. Default proposed: both — a second press ends it at once; otherwise 1.5 s of silence after speech, capped at 30 s.
+- ✅ **O2. How an utterance ends — decided 2026-10-09 (operator: *"Agreed."*):** both. A second press ends it at once; otherwise it ends after **1.5 s of silence following speech**, capped at **30 s**. Because the button grounds the mic (T0), audio from ~0.5 s before the second press's key-down is silence and is trimmed, not recognized. Silence before any speech does not end the utterance (it waits for speech until the 30 s cap).
 - ✅ **O3. `task` reply — decided 2026-10-09 (operator: *"Agreed"*):** speak the next surfaced task's title only (brief); "elaborate" for its detail — the same brief-first rule as `map`.
 
 ## Tasks (TDD for core)
