@@ -2,7 +2,7 @@
 
 **Build step:** B7 (see `p1-core.md`). **Spec:** US6, FR-014, FR-028–FR-032; amends FR-001 and FR-031 (below).
 **Depends on:** plans 1–5 (built). Plan 6 (live feed) is **not** a prerequisite: Active needs only the on-device recognizer, which already exists for the day map's "elaborate" window (`ElaborateWindow.kt`).
-**Status:** draft, 2026-10-09. O1 and O3 decided; O2 waits on T0.
+**Status:** draft, 2026-10-09. T0 done (press, then speak); O1 and O3 decided; O2 open.
 
 ## Operator decision this plan rests on
 
@@ -18,6 +18,19 @@ FR-031 says the trigger opens the input **"for the duration of the hold"**. On t
 
 - **If** Android reports press and release as separate key events and the mic is live after release → **press-release starts an utterance; speech ends it** (a second press, or a silence timeout). FR-031 amended to "from the trigger until the utterance ends".
 - **If** the mic carries speech while held (the mute does not ground on the harness phone's jack) → keep FR-031 as written (hold to talk).
+
+## T0 result (2026-10-09, harness phone, witnessed)
+
+**Holding the button grounds the mic: hold-to-talk records digital silence.** Two holds during Passive on the throat mic (recording `20261010T033927Z-86da10ad`):
+
+| Hold (Android key events, keycode 79) | Audio |
+|---|---|
+| down 20:39:37.065 → up 40.427 (offset 9.73–13.10 s) | −101.5 dBFS from 9.25 to 13.4 s |
+| down 20:39:44.075 → up 46.780 (offset 16.74–19.45 s) | −101.5 dBFS from 16.25 to 19.6 s |
+
+Voice at −17 to −35 dBFS either side; the transcript skips both spans. Down and up arrive as **separate events**, also **with the screen locked**. The mic goes silent **~0.5 s before** the key-down event (contact first, then Android's debounce). A quick press reports down and up 5–7 ms apart.
+
+**Consequence: FR-031 is amended to "a press (down and up) starts an utterance; the utterance ends per O2".** The input opens after the release, never during the hold. O2 is now live.
 
 ## Scope
 
