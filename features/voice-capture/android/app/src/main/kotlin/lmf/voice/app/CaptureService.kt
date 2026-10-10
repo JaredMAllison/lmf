@@ -20,8 +20,8 @@ import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Log
 import android.service.quicksettings.TileService
+import android.util.Log
 import java.util.concurrent.Executors
 import java.io.File
 import lmf.voice.core.AgentController
@@ -35,7 +35,6 @@ import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
-import lmf.voice.core.routeAllowed
 
 /**
  * The capture agent. A microphone-type foreground service that owns the mode machine on one
@@ -101,6 +100,7 @@ class CaptureService : Service(), EffectSink {
     private var tee: FrameTee? = null
     private var captureThread: Thread? = null
     private var captureGen = 0 // agent thread only: which capture a delayed reroute check belongs to
+    private var pinnedId: Int? = null // agent thread only: the input the live capture is pinned to
     private lateinit var writer: OpusSegmentWriter
     private lateinit var sync: SegmentSync
 
@@ -146,16 +146,21 @@ class CaptureService : Service(), EffectSink {
                 agent.post(probeLoop)
                 agent.post(livenessLoop)
                 agent.post(syncLoop)
-                agent.post {
-                    // An input already plugged in at start still needs declaring (FR-017, FR-019).
-                    if (externalInputPresent()) promptDeclare()
-                    // Android calls onAudioDevicesAdded once with every current device; a repeat
-                    // attach is ignored by the mode machine.
-                    getSystemService(AudioManager::class.java).registerAudioDeviceCallback(deviceWatch, agent)
-                }
+                // An input already plugged in at start still needs declaring (FR-017, FR-019).
+                agent.post { if (externalInputPresent()) promptDeclare() }
+                // Registered here on the main thread, as onDestroy unregisters, so a registration
+                // can't land after the unregister. Callbacks run on the agent. Android calls
+                // onAudioDevicesAdded once with every current device; a repeat attach is ignored.
+                getSystemService(AudioManager::class.java).registerAudioDeviceCallback(deviceWatch, agent)
             }
             ACTION_TOGGLE -> agent.post { controller.toggle(now()) }
-            ACTION_DECLARE -> intent?.let(::declareFrom)
+            ACTION_DECLARE -> if (started) intent?.let(::declareFrom) else {
+                // A prompt left over from an earlier run: the agent isn't running, so declaring
+                // here would record without the foreground service. Drop it and stop again.
+                Log.i(TAG, "declare ignored: agent not started")
+                getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE)
+                stopSelf()
+            }
             ACTION_STOP -> agent.post {
                 if (controller.state.mode != Mode.OFF) controller.select(Mode.OFF, now())
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -167,8 +172,9 @@ class CaptureService : Service(), EffectSink {
     }
 
     override fun onDestroy() {
-        agent.removeCallbacksAndMessages(null)
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(deviceWatch)
+        agent.removeCallbacksAndMessages(null)
+        getSystemService(NotificationManager::class.java).cancel(NOTE_DECLARE) // nothing left to answer it
         stopCapture()
         if (wakeLock.isHeld) wakeLock.release()
         current = null
@@ -191,8 +197,13 @@ class CaptureService : Service(), EffectSink {
         }
 
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) {
-            removed.filter { it.isSource }.forEach { Log.i(TAG, "removed: type=${it.type} kind=${inputKind(it)}") }
-            if (!externalInputPresent()) controller.detached(now()) // FR-018; a no-op if none was attached
+            removed.filter { it.isSource }.forEach { Log.i(TAG, "removed: id=${it.id} type=${it.type} kind=${inputKind(it)}") }
+            val external = externalInputPresent()
+            val pinnedGone = pinnedId != null && removed.any { it.id == pinnedId }
+            Log.i(TAG, "removed: external still present=$external pinned removed=$pinnedGone")
+            // FR-018: the pinned input going counts even if another external input remains.
+            // A no-op in the controller if no external input was attached.
+            if (pinnedGone || !external) controller.detached(now())
         }
     }
 
@@ -296,13 +307,13 @@ class CaptureService : Service(), EffectSink {
      *
      * Capture follows the declared state (FR-017): pinned to the external input while one is
      * attached, else to the phone's own mic, and the segment is labelled with the declared [mic].
+     * Audio is kept only while it is routed to that same device, by id (SC-007).
      */
     private fun startCapture(mic: MicType): Boolean {
         val state = controller.state
-        val pinnedExternal = state.externalAttached
-        val wanted = if (pinnedExternal) InputKind.EXTERNAL else InputKind.BUILT_IN
+        val wanted = if (state.externalAttached) InputKind.EXTERNAL else InputKind.BUILT_IN
         val input = inputs().firstOrNull { inputKind(it) == wanted }
-        Log.i(TAG, "pin: want=$wanted found=${input?.type} mic=$mic mode=${state.mode}")
+        Log.i(TAG, "pin: want=$wanted found id=${input?.id} type=${input?.type} mic=$mic mode=${state.mode}")
         if (input == null) {
             alert("Can't record: the mic is unavailable. Recording is Off.")
             return false
@@ -336,17 +347,17 @@ class CaptureService : Service(), EffectSink {
             return false
         }
         record.setPreferredDevice(input)
+        val pin = input.id
+        pinnedId = pin
         val gen = ++captureGen
         // Unplugging reroutes a live recording to another mic without asking. The flag stops
         // frames reaching the file at once. The device callback's detach normally follows and
         // turns capture Off with the spec's reason (FR-018); if it hasn't within a second, this
-        // capture fails on its own.
+        // capture fails on its own. Whichever path (listener or frame check) sees it first sets
+        // the flag; the delayed check is scheduled once.
         val rerouted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val onRoute = android.media.AudioRouting.OnRoutingChangedListener { r ->
-            val routed = r.routedDevice ?: return@OnRoutingChangedListener
-            val allowed = routeAllowed(pinnedExternal, inputKind(routed))
-            Log.i(TAG, "route: type=${routed.type} kind=${inputKind(routed)} pinnedExternal=$pinnedExternal allowed=$allowed")
-            if (!allowed && rerouted.compareAndSet(false, true)) {
+        val reroute = {
+            if (rerouted.compareAndSet(false, true)) {
                 agent.postDelayed({
                     if (captureGen == gen && captureThread != null) {
                         Log.i(TAG, "reroute: no detach within ${REROUTE_GRACE_MS} ms, failing capture")
@@ -354,6 +365,12 @@ class CaptureService : Service(), EffectSink {
                     }
                 }, REROUTE_GRACE_MS)
             }
+        }
+        val onRoute = android.media.AudioRouting.OnRoutingChangedListener { r ->
+            val routed = r.routedDevice ?: return@OnRoutingChangedListener
+            val allowed = routed.id == pin
+            Log.i(TAG, "route: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} pinned=$pin allowed=$allowed")
+            if (!allowed) reroute()
         }
         record.addOnRoutingChangedListener(onRoute, agent)
         tee = t
@@ -364,19 +381,28 @@ class CaptureService : Service(), EffectSink {
             try {
                 record.startRecording()
                 val routed = record.routedDevice
-                if (routed != null && !routeAllowed(pinnedExternal, inputKind(routed))) {
+                if (routed != null && routed.id != pin) {
                     rerouted.set(true)
-                    Log.i(TAG, "route at start: type=${routed.type} kind=${inputKind(routed)} not allowed")
+                    Log.i(TAG, "route at start: id=${routed.id} type=${routed.type} kind=${inputKind(routed)} not pinned $pin")
                     agent.post { captureFailed("Recording stopped: the phone would not route to that mic.") }
                 } else if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     agent.post { captureFailed("Recording stopped: the microphone would not start.") }
                 } else {
                     val frame = ShortArray(FRAME_SAMPLES)
+                    var routeSeen = routed != null
                     while (!Thread.currentThread().isInterrupted) {
                         val n = record.read(frame, 0, FRAME_SAMPLES)
                         if (n < 0) {
                             agent.post { captureFailed("Recording stopped: the microphone returned an error ($n).") }
                             break
+                        }
+                        // The listener runs on the agent, so it can lag the reroute. Check every
+                        // frame too: no frame from another input reaches the file (SC-007).
+                        val cur = record.routedDevice
+                        if (cur != null) routeSeen = true
+                        if ((cur == null && routeSeen) || (cur != null && cur.id != pin)) {
+                            Log.i(TAG, "frame check: routed id=${cur?.id}, pinned $pin")
+                            reroute()
                         }
                         if (rerouted.get()) break
                         if (n > 0) t.push(frame.copyOf(n))
@@ -402,6 +428,7 @@ class CaptureService : Service(), EffectSink {
     }
 
     private fun stopCapture() {
+        pinnedId = null
         tee?.close()
         tee = null
         captureThread?.interrupt()
