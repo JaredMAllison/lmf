@@ -16,6 +16,7 @@ object ModeDisplay {
             when (s.cause) {
                 OffCause.STORAGE_FULL -> " $name resumes when there's space."
                 OffCause.DISABLED -> " $name resumes when it's re-enabled."
+                OffCause.MIC_NOT_CONSENTED -> " $name resumes when the mic is allowed."
                 else -> " $name resumes when the base answers."
             }
         } ?: ""

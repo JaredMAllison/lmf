@@ -108,4 +108,11 @@ class SuspendRestoreTest {
         assertTrue(restored.message.startsWith("Consent given: Passive resumed."))
         assertTrue(restored.message.contains("the mic consent setting paused it"))
     }
+
+    @Test fun `the display says consent, not the base, will bring a suspended choice back`() {
+        val withdrawn = ModeMachine.step(passiveAt(1_000), Input.Tick(2_000), home, cfg.copy(consentedMics = emptySet())).state
+        val detail = ModeDisplay.detail(withdrawn, atHome = true)
+        assertTrue(detail.contains("Passive resumes when the mic is allowed"))
+        assertTrue(!detail.contains("base"))
+    }
 }
