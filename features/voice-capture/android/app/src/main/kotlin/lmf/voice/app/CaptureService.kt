@@ -27,10 +27,14 @@ import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
 import lmf.voice.core.FrameTee
 import lmf.voice.core.HomeTracker
+import lmf.voice.core.InputKind
+import lmf.voice.core.MicType
 import lmf.voice.core.LiveStatus
 import lmf.voice.core.Mode
 import lmf.voice.core.ModeDisplay
 import lmf.voice.core.ModeState
+import lmf.voice.core.consentedInput
+import lmf.voice.core.mayRecordFrom
 
 /**
  * The capture agent. A microphone-type foreground service that owns the mode machine on one
@@ -239,8 +243,16 @@ class CaptureService : Service(), EffectSink {
     /** Open the mic and start the capture thread. False if the mic could not be opened. */
     private fun startCapture(): Boolean {
         val state = controller.state
+        // Throat mic or nothing (core CaptureInput): find the wired headset before opening anything.
+        val inputs = getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
+        val input = consentedInput(inputs.map { inputKind(it) })?.let { inputs[it] }
+        if (input == null) {
+            alert("Can't record: the throat mic isn't plugged in, and the phone's own mic isn't allowed. Recording is Off.")
+            return false
+        }
         try {
-            writer.open(state.mic, state.mode, declared = false)
+            // Labelled THROAT because the input is pinned to the wired headset, not declared (plan 5).
+            writer.open(MicType.THROAT, state.mode, declared = false)
         } catch (e: Exception) {
             alert("Can't record: this phone has no usable Opus encoder (${e.javaClass.simpleName}). Recording is Off.")
             return false
@@ -267,11 +279,17 @@ class CaptureService : Service(), EffectSink {
             alert("Can't record: the microphone is unavailable. Recording is Off.")
             return false
         }
-        // Until plan 5 can see an external mic come and go, capture only from the built-in mic,
-        // so a plugged-in device can never be recorded under the wrong identity (FR-018).
-        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
-            .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-            ?.let { record.setPreferredDevice(it) }
+        record.setPreferredDevice(input)
+        // Unplugging the jack reroutes a live recording to the phone's mic without asking.
+        // The flag stops frames reaching the file at once; captureFailed then turns it Off.
+        val rerouted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val onRoute = android.media.AudioRouting.OnRoutingChangedListener { r ->
+            val now = r.routedDevice ?: return@OnRoutingChangedListener
+            if (!mayRecordFrom(inputKind(now)) && rerouted.compareAndSet(false, true)) {
+                captureFailed("Recording stopped: the throat mic was unplugged.")
+            }
+        }
+        record.addOnRoutingChangedListener(onRoute, agent)
         tee = t
         wakeLock.acquire(WAKE_LEASE_MS)
         captureThread = Thread({
@@ -279,7 +297,11 @@ class CaptureService : Service(), EffectSink {
             // errors or killing the process while the display still says Recording (SC-003).
             try {
                 record.startRecording()
-                if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                val routed = record.routedDevice
+                if (routed != null && !mayRecordFrom(inputKind(routed))) {
+                    rerouted.set(true)
+                    agent.post { captureFailed("Recording stopped: the phone would not route to the throat mic.") }
+                } else if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                     agent.post { captureFailed("Recording stopped: the microphone would not start.") }
                 } else {
                     val frame = ShortArray(FRAME_SAMPLES)
@@ -289,17 +311,26 @@ class CaptureService : Service(), EffectSink {
                             agent.post { captureFailed("Recording stopped: the microphone returned an error ($n).") }
                             break
                         }
+                        if (rerouted.get()) break
                         if (n > 0) t.push(frame.copyOf(n))
                     }
                 }
             } catch (e: Exception) {
                 agent.post { captureFailed("Recording stopped: ${e.javaClass.simpleName}.") }
             } finally {
+                // A listener left behind could turn a later capture Off.
+                record.removeOnRoutingChangedListener(onRoute)
                 try { record.stop() } catch (_: Exception) {}
                 record.release()
             }
         }, "voice-capture").also { it.start() }
         return true
+    }
+
+    private fun inputKind(d: AudioDeviceInfo) = when (d.type) {
+        AudioDeviceInfo.TYPE_BUILTIN_MIC -> InputKind.BUILT_IN
+        AudioDeviceInfo.TYPE_WIRED_HEADSET -> InputKind.WIRED_HEADSET
+        else -> InputKind.OTHER
     }
 
     private fun stopCapture() {
