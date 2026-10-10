@@ -130,6 +130,8 @@ object ModeMachine {
     }
 
     private fun select(s: ModeState, target: Mode, c: Conditions, cfg: Config, atMs: Long): Transition {
+        // Active is spoken, one press at a time; there is no standing Active to sit in.
+        if (target == Mode.ACTIVE) return Transition(s, listOf(Effect.Refused(target, OffCause.NOT_A_MODE)))
         if (target == s.mode) {
             // Choosing Off while a safety Off is showing is still a choice: it cancels the suspension.
             if (target == Mode.OFF && s.suspended != null) {

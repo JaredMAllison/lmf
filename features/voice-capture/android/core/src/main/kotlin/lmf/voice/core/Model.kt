@@ -1,6 +1,9 @@
 package lmf.voice.core
 
-/** Recording mode. Only the operator raises it; the guard and a detach only lower it (FR-001). */
+/**
+ * Recording mode. Only the operator raises it; the guard and a detach only lower it (FR-001).
+ * ACTIVE is the segment label for a push-to-talk utterance; it can no longer be selected as a standing mode.
+ */
 enum class Mode { OFF, PASSIVE, ACTIVE }
 
 /** What the live input is. The guard treats UNKNOWN as OPEN (FR-011). */
@@ -25,6 +28,8 @@ enum class OffCause(val message: String) {
     MIC_UNDECLARED("Off: the mic isn't declared, so it counts as an open mic, which isn't allowed here. Declare it from the prompt."),
     /** The platform could not open or keep the mic; the alert carries the specific reason. */
     CAPTURE_FAILED("Off: recording failed. See the alert."),
+    /** FR-001 amended: Active is the label of a push-to-talk utterance, never a mode to select. */
+    NOT_A_MODE("Off: Active isn't a mode. Press the button to speak a command."),
 }
 
 data class ModeState(

@@ -2,6 +2,7 @@ package lmf.voice.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class ModeMachineTest {
     private val home = Conditions(atHome = true, storageOk = true)
@@ -53,11 +54,19 @@ class ModeMachineTest {
         assertEquals(true, t.effects.any { it is Effect.Restored })
     }
 
-    @Test fun `switching passive to active reseals the segment`() {
+    @Test fun `active cannot be selected as a standing mode, even when enabled`() {
+        // FR-001 amended: Active is the label of a push-to-talk utterance, never a mode to sit in.
         val passive = run(ModeMachine.boot(0), Input.Toggle(1)).state
         val t = run(passive, Input.Select(Mode.ACTIVE, 2))
-        assertEquals(Mode.ACTIVE, t.state.mode)
-        assertEquals(listOf(Effect.StopCapture, Effect.SealSegment, Effect.StartCapture(Mode.ACTIVE, MicType.OPEN)), t.effects)
+        assertEquals(passive, t.state)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.NOT_A_MODE)), t.effects)
+    }
+
+    @Test fun `active cannot be selected from off either`() {
+        val off = ModeMachine.boot(0)
+        val t = run(off, Input.Select(Mode.ACTIVE, 1))
+        assertEquals(off, t.state)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.NOT_A_MODE)), t.effects)
     }
 
     @Test fun `attaching prompts a declaration and marks the mic unknown`() {
@@ -152,14 +161,18 @@ class ModeMachineTest {
     }
 
     @Test fun `refusing a switch while recording does not claim to be off`() {
-        // Review finding: Passive running, Active disabled. Recording carries on, so the
+        // Review finding: Passive running, Active refused. Recording carries on, so the
         // operator must not be told "Off".
-        val passiveOnly = cfg.copy(activeEnabled = false)
-        val passive = run(ModeMachine.boot(0), Input.Toggle(1), config = passiveOnly).state
-        val t = run(passive, Input.Select(Mode.ACTIVE, 2), config = passiveOnly)
+        val passive = run(ModeMachine.boot(0), Input.Toggle(1)).state
+        val t = run(passive, Input.Select(Mode.ACTIVE, 2))
         assertEquals(Mode.PASSIVE, t.state.mode)
-        assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.DISABLED)), t.effects)
-        assertEquals("Can't switch to active: that mode is not enabled for this instance.", (t.effects[0] as Effect.Refused).message)
+        assertEquals(listOf<Effect>(Effect.Refused(Mode.ACTIVE, OffCause.NOT_A_MODE)), t.effects)
+        assertEquals("Can't switch to active: Active isn't a mode. Press the button to speak a command.", (t.effects[0] as Effect.Refused).message)
+    }
+
+    @Test fun `a refused active does not suspend or restore anything`() {
+        val passive = run(ModeMachine.boot(0), Input.Toggle(1)).state
+        assertNull(run(passive, Input.Select(Mode.ACTIVE, 2)).state.suspended)
     }
 
     @Test fun `a mic already plugged in at boot is known, so unplugging it still stops capture`() {
