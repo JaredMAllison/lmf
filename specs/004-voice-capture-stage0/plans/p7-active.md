@@ -2,7 +2,7 @@
 
 **Build step:** B7 (see `p1-core.md`). **Spec:** US6, FR-014, FR-028–FR-032; amends FR-001 and FR-031 (below).
 **Depends on:** plans 1–5 (built). Plan 6 (live feed) is **not** a prerequisite: Active needs only the on-device recognizer, which already exists for the day map's "elaborate" window (`ElaborateWindow.kt`).
-**Status:** draft, 2026-10-09. T0 done (press, then speak); O1, O2 and O3 decided; awaiting operator sign-off.
+**Status:** draft, 2026-10-09. T0 done (press, then speak); O1, O2 and O3 decided. **Signed off by the operator 2026-10-10** (*"Looks good."*).
 
 ## Operator decision this plan rests on
 
