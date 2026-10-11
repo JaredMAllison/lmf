@@ -163,8 +163,11 @@ def make_handler(store, token: str, clock=now_ms, status=None, timeout: float = 
             # One synchronous try so the common case answers "forwarded": true; a failure here
             # is not the phone's problem, the forwarder pass retries.
             forwarded = utterances.forward(d["id"])
+            # inbox_forwarding: whether this base forwards at all, so the phone can say "off" rather
+            # than "when Marlin answers" for a line that will never be sent.
             self._send(201 if result == "created" else 200,
-                       {"id": d["id"], "result": result, "forwarded": forwarded})
+                       {"id": d["id"], "result": result, "forwarded": forwarded,
+                        "inbox_forwarding": utterances.forwarding})
 
     return Handler
 

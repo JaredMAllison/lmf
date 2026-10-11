@@ -101,4 +101,9 @@ class VerbsTest {
     @Test fun `nothing noted means no target`() {
         assertNull(Followup().target(0))
     }
+
+    @Test fun `curly apostrophes from the recognizer are dropped like straight ones`() {
+        assertEquals(Verb.Task, VerbParser.parse("What\u2019s next"))
+        assertEquals(Verb.Time, VerbParser.parse("what\u2018s the time"))
+    }
 }

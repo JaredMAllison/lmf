@@ -22,6 +22,17 @@ MAX_LINE_TEXT = 1000
 FORWARD_TIMEOUT_S = 3
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib replays a 302'd POST as a GET, and a 200 to that GET would
+    mark the line sent though Marlin never received it. A 3xx raises and the line stays pending."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
 def _flatten(text: str) -> str:
     """One line, no control characters: the text becomes a line in a Markdown file, so a newline
     would let a spoken (or forged) record start a second, fake inbox entry."""
@@ -62,6 +73,10 @@ def validate(d) -> dict:
     text = d["text"]
     if not isinstance(text, str) or len(text) > MAX_TEXT:
         raise InvalidSegment(f"text must be a string of at most {MAX_TEXT} characters")
+    try:
+        text.encode("utf-8")  # JSON can carry a lone surrogate ("\ud800"); it can't be stored or forwarded
+    except UnicodeEncodeError:
+        raise InvalidSegment("text must be valid Unicode (no lone surrogates)") from None
     if d["verb"] == "unrecognized":
         if text != "":
             raise InvalidSegment("text must be empty for unrecognized")
@@ -124,7 +139,7 @@ class UtteranceStore:
                 req = urllib.request.Request(
                     self.inbox_url, data=line, method="POST",
                     headers={"Content-Type": "text/plain; charset=utf-8"})
-                with urllib.request.urlopen(req, timeout=FORWARD_TIMEOUT_S) as r:
+                with _opener.open(req, timeout=FORWARD_TIMEOUT_S) as r:
                     if r.status != 200:  # Marlin's /inbox answers 200 (contract); anything else is retried
                         return False
                 _atomic_write(self._marker(uid), b"")

@@ -50,6 +50,39 @@ class FakeMarlin:
         self.httpd.server_close()
 
 
+class Recorder:
+    """A stand-in that answers every GET and POST with [code] (and a Location, if set), recording them."""
+
+    def __init__(self, code):
+        self.code, self.location, self.requests = code, None, []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self):
+                outer.requests.append(self.command)
+                n = int(self.headers.get("Content-Length") or 0)
+                self.rfile.read(n)
+                self.send_response(outer.code)
+                if outer.location:
+                    self.send_header("Location", outer.location)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"ok")
+
+            do_GET = do_POST = answer
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/inbox"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
 class InboxLine(unittest.TestCase):
     def test_line_formats_per_verb(self):
         self.assertEqual(inbox_line("capture", "buy milk", UID), f"buy milk (voice capture, audio {UID})")
@@ -91,6 +124,10 @@ class Validate(unittest.TestCase):
         self.bad(doc(verb="unrecognized", text="something"))
         self.bad({k: v for k, v in doc().items() if k != "at_ms"})
         self.bad(doc(extra=1))
+
+    def test_text_that_is_not_utf8_is_refused(self):
+        self.bad(doc(text="half a pair \ud800 here"))
+        self.bad(doc(text="\udfff"))
 
 
 class Utterances(unittest.TestCase):
@@ -145,7 +182,7 @@ class Utterances(unittest.TestCase):
     def test_created_forwards_and_marks(self):
         self.start()
         code, body = self.call("POST", "/utterance", doc())
-        self.assertEqual((code, body), (201, {"id": UID, "result": "created", "forwarded": True}))
+        self.assertEqual((code, body), (201, {"id": UID, "result": "created", "forwarded": True, "inbox_forwarding": True}))
         self.assertEqual(self.marlin.bodies, [(f"buy milk (voice capture, audio {UID})", "text/plain; charset=utf-8")])
         base = Path(self.tmp.name) / "utterances/2026/09/29"
         self.assertTrue((base / f"{UID}.json").exists())
@@ -156,7 +193,7 @@ class Utterances(unittest.TestCase):
         self.start()
         self.call("POST", "/utterance", doc())
         code, body = self.call("POST", "/utterance", doc())
-        self.assertEqual((code, body), (200, {"id": UID, "result": "exists", "forwarded": True}))
+        self.assertEqual((code, body), (200, {"id": UID, "result": "exists", "forwarded": True, "inbox_forwarding": True}))
         self.assertEqual(len(self.marlin.bodies), 1)
 
     def test_different_content_same_id_is_conflict(self):
@@ -203,11 +240,34 @@ class Utterances(unittest.TestCase):
     def test_forwarding_disabled(self):
         self.start(url=None)
         code, body = self.call("POST", "/utterance", doc())
-        self.assertEqual((code, body["forwarded"]), (201, False))
+        self.assertEqual((code, body["forwarded"], body["inbox_forwarding"]), (201, False, False))
         self.assertEqual(self.ut.forward_pass(), 0)
         status = self.call("GET", "/status")[1]
         self.assertEqual((status["utterances_pending"], status["inbox_forwarding"]), (1, False))
         self.assertEqual(self.marlin.bodies, [])
+
+    def test_lone_surrogate_over_http_is_400_and_not_stored(self):
+        self.start()
+        raw = json.dumps(doc(text="x")).replace('"x"', '"\\ud800"').encode()
+        self.assertEqual(self.call("POST", "/utterance", raw)[0], 400)
+        self.assertEqual(self.call("GET", "/status")[1]["utterances_pending"], 0)
+        self.assertEqual(self.marlin.bodies, [])
+
+    def test_a_redirecting_inbox_is_not_followed_and_stays_pending(self):
+        # A 302 to a POST is replayed by urllib as a GET; if that GET answered 200 the line would
+        # be marked sent without Marlin ever receiving it.
+        target, redirector = Recorder(200), Recorder(302)
+        redirector.location = target.url
+        try:
+            self.start(url=redirector.url)
+            code, body = self.call("POST", "/utterance", doc())
+            self.assertEqual((code, body["forwarded"]), (201, False))
+            self.assertEqual(self.ut.forward_pass(), 0)
+            self.assertEqual(target.requests, [])
+            self.assertEqual(self.call("GET", "/status")[1]["utterances_pending"], 1)
+        finally:
+            target.close()
+            redirector.close()
 
     def test_status_reports_forwarding_enabled(self):
         self.start()

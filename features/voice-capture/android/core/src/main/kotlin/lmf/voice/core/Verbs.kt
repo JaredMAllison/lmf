@@ -49,9 +49,9 @@ object VerbParser {
         return Verb.Unmatched(original)
     }
 
-    /** Lowercase, apostrophes dropped, other punctuation to spaces, spaces collapsed, leading fillers removed. */
+    /** Lowercase, apostrophes (straight and the recognizer's curly U+2018/U+2019) dropped, other punctuation to spaces, spaces collapsed, leading fillers removed. */
     private fun normalize(s: String): String =
-        s.lowercase().replace("'", "").replace(Regex("[^a-z0-9 ]"), " ")
+        s.lowercase().replace(Regex("['\\u2018\\u2019]"), "").replace(Regex("[^a-z0-9 ]"), " ")
             .split(' ').filter { it.isNotEmpty() }
             .dropWhile { it in fillers }
             .joinToString(" ")

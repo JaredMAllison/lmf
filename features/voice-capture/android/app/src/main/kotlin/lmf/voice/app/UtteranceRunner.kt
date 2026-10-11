@@ -63,6 +63,8 @@ class UtteranceRunner(private val host: Host) {
         fun awake(on: Boolean)
         fun alert(text: String)
         fun keptAlert(text: String)
+        /** The utterance is over: play the silence again, as its reply's speech may have taken the button. */
+        fun reclaimButton()
         /** The queue changed: re-show the ongoing notification's backlog. */
         fun refreshOngoing()
     }
@@ -208,8 +210,12 @@ class UtteranceRunner(private val host: Host) {
         host.agent.postDelayed(tick, TICK_MS)
     }
 
-    /** The session is IDLE again: release everything the utterance held. */
-    private fun settle() {
+    /**
+     * The session is IDLE again: release everything the utterance held. [reclaim]: re-take the
+     * headset button after an utterance that ran (not on Stop or teardown, nor when none opened).
+     */
+    private fun settle(reclaim: Boolean = true) {
+        val ran = u != null
         u?.let {
             closeInput()
             closeRecognizer(it.rec)
@@ -222,13 +228,14 @@ class UtteranceRunner(private val host: Host) {
             focusHeld = false
         }
         host.awake(false)
+        if (reclaim && ran) host.reclaimButton()
     }
 
     /** Give up on the utterance now: its audio so far is sealed and kept, nothing more is said but [say]. */
     private fun abort(say: String?) {
         if (session.phase == UtteranceSession.Phase.RESPONDING) host.main.post { host.speaker.stop() }
         session = UtteranceSession()
-        settle()
+        settle(reclaim = false)
         if (say != null) host.main.post { host.speaker.say(say) }
     }
 
@@ -348,7 +355,7 @@ class UtteranceRunner(private val host: Host) {
                 val line = InboxLine.forVerb(verb, utter.id)
                 if (line == null || line.second.isBlank()) return unrecognized(utter)
                 val (wire, text) = line
-                queueNet.execute {
+                immediately {
                     val outcome = queueAndSend(utter, wire, text)
                     reply(utter, if (outcome == null) COULD_NOT_QUEUE else UtteranceReplies.afterSend(wire, outcome))
                 }
@@ -373,8 +380,20 @@ class UtteranceRunner(private val host: Host) {
 
     /** Unrecognized: the audio is kept and an inbox line still goes, so the operator can find it. */
     private fun unrecognized(utter: Utter) {
-        queueNet.execute { queueAndSend(utter, "unrecognized", "") }
+        immediately { queueAndSend(utter, "unrecognized", "") }
         reply(utter, UtteranceReplies.UNRECOGNIZED)
+    }
+
+    /** Run [work] on the queue thread ahead of any retry pass: the pass yields between files while it waits. */
+    private fun immediately(work: () -> Unit) {
+        queue.immediateWaiting.incrementAndGet()
+        try {
+            queueNet.execute {
+                try { work() } finally { queue.immediateWaiting.decrementAndGet() }
+            }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            queue.immediateWaiting.decrementAndGet() // shut down at teardown: the file was never written
+        }
     }
 
     /** Queue thread: written to the queue first (FR-030), then one immediate attempt. Null if it couldn't be queued. */

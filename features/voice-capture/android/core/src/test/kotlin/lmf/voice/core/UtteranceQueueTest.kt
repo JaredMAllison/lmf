@@ -61,6 +61,20 @@ class UtteranceQueueTest {
             UtteranceSend.decide(200, """{"result":"exists","forwarded":false}"""))
     }
 
+    @Test fun `the base saying its inbox forwarding is off is carried, and its absence means on`() {
+        assertEquals(SendOutcome.Delivered(forwarded = false, inboxForwarding = false),
+            UtteranceSend.decide(201, """{"result": "created", "forwarded": false, "inbox_forwarding": false}"""))
+        assertEquals(SendOutcome.Delivered(forwarded = true, inboxForwarding = true),
+            UtteranceSend.decide(201, """{"forwarded": true, "inbox_forwarding": true}"""))
+        assertEquals(SendOutcome.Delivered(forwarded = false, inboxForwarding = true),
+            UtteranceSend.decide(200, """{"forwarded": false}"""))
+    }
+
+    @Test fun `a base with forwarding off says so instead of promising Marlin`() {
+        assertEquals("Saved on the base. Inbox forwarding is off there.",
+            UtteranceReplies.afterSend("capture", SendOutcome.Delivered(forwarded = false, inboxForwarding = false)))
+    }
+
     @Test fun `a delivered answer without the flag counts as not forwarded`() {
         assertEquals(SendOutcome.Delivered(forwarded = false), UtteranceSend.decide(201, "garbage"))
         assertEquals(SendOutcome.Delivered(forwarded = false), UtteranceSend.decide(200, null))

@@ -74,6 +74,8 @@ class CaptureService : Service(), EffectSink {
         private const val WAKE_LEASE_MS = 10 * 60_000L
         private const val TEARDOWN_WAIT_MS = 2_000L
         private const val SILENCE_MS = 200 // the silent track that makes this the media-button session
+        // A media flip seen this soon after our own silent track may be that track: don't count it.
+        private const val OWN_TRACK_QUIET_MS = 1_500L
 
         /** Whether the phone is home, as of the last state change. Written on the agent thread. */
         @Volatile private var atHome = false
@@ -117,6 +119,9 @@ class CaptureService : Service(), EffectSink {
     private lateinit var speaker: Speaker // main thread only
     private lateinit var mediaSession: MediaSession // main thread only
     private var silentTrack: AudioTrack? = null // main thread only
+    private var buttonReleased = false // main thread only: the MediaSession is gone (teardown)
+    @Volatile private var lastClaimMs = 0L // written on main, read by the agent's tick
+    private var mediaPlaying = false // agent thread only: another app playing, as of the last counted tick
     private lateinit var utterances: UtteranceRunner
     // Agent thread only. Set by ACTION_STOP and by teardown: no toggle, declare or capture start after it.
     private var stopping = false
@@ -246,6 +251,7 @@ class CaptureService : Service(), EffectSink {
         if (!posted || !done.await(TEARDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) {
             Log.w(TAG, "teardown: agent did not finish within $TEARDOWN_WAIT_MS ms")
         }
+        buttonReleased = true
         mediaSession.release()
         silentTrack?.release()
         silentTrack = null
@@ -314,6 +320,7 @@ class CaptureService : Service(), EffectSink {
             val playing = getSystemService(AudioManager::class.java).activePlaybackConfigurations.isNotEmpty()
             writer.observeMedia(playing) // FR-024, polled: Passive never takes audio focus (FR-025)
             utterances.observeMedia(playing)
+            mediaFlip(playing)
             // While recording, keep the CPU awake on a renewed lease rather than an open-ended
             // hold, so a crash can't pin it awake forever.
             if (controller.state.mode != Mode.OFF) wakeLock.acquire(WAKE_LEASE_MS)
@@ -501,11 +508,31 @@ class CaptureService : Service(), EffectSink {
         if (on == mediaSession.isActive) return
         mediaSession.isActive = on
         Log.i(PTT, "media session: ${if (on) "active" else "inactive"}")
-        if (on) claimMediaButtons()
+        if (on) claimMediaButtons("enabled")
     }
 
-    /** Main thread, once at start: a moment of silent playback, so this becomes the media-button session. */
-    private fun claimMediaButtons() {
+    /**
+     * Agent thread, from the 5 s tick. Android gives the button to the app that most recently
+     * STARTED playing, so another app's media starting (or stopping, after it took the button)
+     * means re-claiming. A flip right after our own silent track is ignored: it may be ours.
+     */
+    private fun mediaFlip(playing: Boolean) {
+        if (playing == mediaPlaying) return
+        if (now() - lastClaimMs < OWN_TRACK_QUIET_MS) return
+        mediaPlaying = playing
+        main.post { claimMediaButtons(if (playing) "other media started" else "other media stopped") }
+    }
+
+    /**
+     * Main thread: a moment of silent playback, so this becomes the media-button session again.
+     * Only while the session is active (agent running, push-to-talk enabled: FR-016). Logged
+     * under `VoicePtt` with [reason], for the device check.
+     */
+    private fun claimMediaButtons(reason: String) {
+        if (buttonReleased || !mediaSession.isActive) return
+        silentTrack?.release()
+        silentTrack = null
+        lastClaimMs = now()
         try {
             val samples = 16_000 * SILENCE_MS / 1000
             val track = AudioTrack.Builder()
@@ -525,7 +552,7 @@ class CaptureService : Service(), EffectSink {
             track.play()
             silentTrack = track
             main.postDelayed({ if (silentTrack === track) { track.release(); silentTrack = null } }, 2L * SILENCE_MS + 500)
-            Log.i(PTT, "media session: silent track played")
+            Log.i(PTT, "media session: claimed ($reason)")
         } catch (e: Exception) {
             Log.w(PTT, "media session: silent track failed (${e.javaClass.simpleName})")
         }
@@ -553,6 +580,7 @@ class CaptureService : Service(), EffectSink {
         }
         override fun alert(text: String) = this@CaptureService.alert(text)
         override fun keptAlert(text: String) = this@CaptureService.keptAlert(text)
+        override fun reclaimButton() { main.post { claimMediaButtons("utterance done") } }
         override fun refreshOngoing() = controller.let { stateChanged(it.state, it.atHome(now())) }
     }
 

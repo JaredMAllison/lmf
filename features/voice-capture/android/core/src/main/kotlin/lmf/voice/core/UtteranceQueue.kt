@@ -53,8 +53,12 @@ object UtteranceFiles {
 
 /** What one `POST /utterance` attempt means for the queued file. */
 sealed interface SendOutcome {
-    /** The base holds it: delete the local file. [forwarded]: Marlin's inbox already has the line. */
-    data class Delivered(val forwarded: Boolean) : SendOutcome
+    /**
+     * The base holds it: delete the local file. [forwarded]: Marlin's inbox already has the line.
+     * [inboxForwarding]: false when the base says it doesn't forward at all, so the line won't
+     * reach the inbox by waiting. An older base that doesn't say counts as forwarding.
+     */
+    data class Delivered(val forwarded: Boolean, val inboxForwarding: Boolean = true) : SendOutcome
     /** Transient (no answer, bad token, server error): keep it and retry on the next sync pass. */
     data object Kept : SendOutcome
     /** The base refused it and retrying won't help: move it aside and tell the operator. */
@@ -63,10 +67,14 @@ sealed interface SendOutcome {
 
 object UtteranceSend {
     private val FORWARDED = Regex("\"forwarded\"\\s*:\\s*true\\b")
+    private val FORWARDING_OFF = Regex("\"inbox_forwarding\"\\s*:\\s*false\\b")
 
     /** [status]: the HTTP status, null if there was no answer. [body]: the response body, if read. */
     fun decide(status: Int?, body: String?): SendOutcome = when (status) {
-        200, 201 -> SendOutcome.Delivered(forwarded = body != null && FORWARDED.containsMatchIn(body))
+        200, 201 -> SendOutcome.Delivered(
+            forwarded = body != null && FORWARDED.containsMatchIn(body),
+            inboxForwarding = body == null || !FORWARDING_OFF.containsMatchIn(body),
+        )
         400 -> SendOutcome.Quarantined("the base refused this utterance as invalid")
         409 -> SendOutcome.Quarantined("the base already holds a different utterance with this id")
         else -> SendOutcome.Kept // 3xx (never followed) and 401 included: a token problem is fixable, never lose the line over it
@@ -80,7 +88,10 @@ object UtteranceReplies {
 
     /** The reply after one immediate send of an inbox-bound utterance (FR-030: the queue is announced). */
     fun afterSend(verb: String, outcome: SendOutcome): String = when (outcome) {
-        is SendOutcome.Delivered -> if (!outcome.forwarded) "Saved on the base. It goes to the inbox when Marlin answers." else when (verb) {
+        is SendOutcome.Delivered -> if (!outcome.forwarded) {
+            if (outcome.inboxForwarding) "Saved on the base. It goes to the inbox when Marlin answers."
+            else "Saved on the base. Inbox forwarding is off there."
+        } else when (verb) {
             "capture" -> "Captured."
             "query" -> "Saved your question to the inbox. I can't answer questions yet."
             else -> "Captured to the inbox."

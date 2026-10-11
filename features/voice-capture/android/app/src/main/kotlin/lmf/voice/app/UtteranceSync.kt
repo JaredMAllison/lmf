@@ -2,6 +2,7 @@ package lmf.voice.app
 
 import android.util.Log
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.HttpURLConnection
 import java.net.URL
 import lmf.voice.core.SendOutcome
@@ -39,6 +40,12 @@ class UtteranceSync(
      */
     private val unmovable = mutableSetOf<String>()
 
+    /**
+     * Immediate sends waiting behind this executor (any thread). A retry pass yields between files
+     * while one waits, so a spoken reply never queues behind a backlog (the 20 s reply budget).
+     */
+    val immediateWaiting = AtomicInteger()
+
     /** One attempt for one queued file; acts on the outcome (delete, keep, or move aside). */
     fun send(file: File, onQuarantine: (String, String) -> Unit): SendOutcome {
         val id = UtteranceFiles.idOf(file.name) ?: return SendOutcome.Kept
@@ -64,6 +71,7 @@ class UtteranceSync(
     fun runOnce(onQuarantine: (String, String) -> Unit) {
         if (baseUrl().isEmpty()) return
         for (file in queued()) {
+            if (immediateWaiting.get() > 0) return // the next pass picks up the rest
             if (UtteranceFiles.idOf(file.name) in unmovable) continue
             if (send(file, onQuarantine) == SendOutcome.Kept) return
         }
