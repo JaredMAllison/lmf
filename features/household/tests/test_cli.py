@@ -124,3 +124,12 @@ def test_config_rejects_duplicate_category(vault):
     _write(vault, "members: [alice]\nseat_holder: alice\ncategories: [rent, rent]\n")
     with pytest.raises(ConfigError):
         load_config(vault)
+
+
+def test_every_command_has_a_skill():
+    """Each CLI subcommand must be documented in a template skill, so a dispatched model can find it."""
+    from household.__main__ import build_parser
+    sub = next(a for a in build_parser()._actions if getattr(a, "choices", None))
+    skills = "\n".join(p.read_text() for p in (FEATURE_ROOT / "template" / "Skills").glob("*.md"))
+    missing = [c for c in sub.choices if f"python -m household {c} " not in skills]
+    assert not missing, f"commands with no skill: {missing}"
