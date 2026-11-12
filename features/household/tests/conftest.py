@@ -11,6 +11,14 @@ requires_hledger = pytest.mark.skipif(
     shutil.which("hledger") is None, reason="hledger binary not installed"
 )
 
+try:
+    import icalendar  # noqa: F401
+    _HAVE_ICALENDAR = True
+except ImportError:
+    _HAVE_ICALENDAR = False
+
+requires_icalendar = pytest.mark.skipif(not _HAVE_ICALENDAR, reason="icalendar not installed")
+
 
 @pytest.fixture
 def vault(tmp_path) -> Path:
