@@ -123,16 +123,33 @@ def test_pay_advances_bill_preserving_body(vault):
 
 @requires_hledger
 def test_pay_twice_same_cycle_refused(vault):
-    write_bill(vault)
+    write_bill(vault, due_day=31, goal="2027-01-31")
     j = vault / "Ledger" / "house.journal"
-    assert run_cli("pay", "electric", "--date", "2026-11-10", "--vault", str(vault)).returncode == 0
-    # Cycle is now (2026-11-15, 2026-12-15]; a payment dated in it counts as paid.
-    r = run_cli("pay", "electric", "--date", "2026-11-20", "--vault", str(vault))
+    assert run_cli("pay", "electric", "--date", "2027-01-25", "--vault", str(vault)).returncode == 0
+    r = run_cli("pay", "electric", "--date", "2027-01-26", "--vault", str(vault))
     assert r.returncode != 0 and "already paid" in r.stderr
     assert balance(j, "expenses:house:utilities") == Decimal("120.50")
-    r = run_cli("pay", "electric", "--date", "2026-11-20", "--again", "--vault", str(vault))
+    r = run_cli("pay", "electric", "--date", "2027-01-26", "--again", "--vault", str(vault))
     assert r.returncode == 0, r.stderr
     assert balance(j, "expenses:house:utilities") == Decimal("241.00")
+
+
+@requires_hledger
+def test_pay_next_cycle_on_cadence_allowed(vault):
+    p = write_bill(vault, due_day=31, goal="2027-01-31")
+    assert run_cli("pay", "electric", "--date", "2027-01-25", "--vault", str(vault)).returncode == 0
+    r = run_cli("pay", "electric", "--date", "2027-02-20", "--vault", str(vault))
+    assert r.returncode == 0, r.stderr
+    assert "goal_date: 2027-03-31\n" in p.read_text()
+
+
+@requires_hledger
+def test_pay_late_then_on_time_allowed(vault):
+    p = write_bill(vault, due_day=31, goal="2027-01-31")
+    assert run_cli("pay", "electric", "--date", "2027-02-05", "--vault", str(vault)).returncode == 0
+    assert "goal_date: 2027-02-28\n" in p.read_text()
+    r = run_cli("pay", "electric", "--date", "2027-02-20", "--vault", str(vault))
+    assert r.returncode == 0, r.stderr
 
 
 @requires_hledger

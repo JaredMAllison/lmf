@@ -64,7 +64,8 @@ def cmd_pay(args) -> int:
     bill = find_bill(load_bills(args.vault), args.bill)
     if bill.status == "cancelled":
         raise BillError(f"{bill.path.name} is cancelled")
-    if already_paid(bill) and not args.again:
+    when = parse_date(args.date) if args.date else date.today()
+    if already_paid(bill, when) and not args.again:
         raise BillError(f"{bill.title} is already paid for this cycle "
                         f"(last_paid {bill.last_paid}); use --again to record another payment")
     payer = args.payer or bill.paid_from
@@ -75,7 +76,6 @@ def cmd_pay(args) -> int:
     else:
         raise ConfigError(f"unknown payer {payer!r}; use shared or one of: {', '.join(cfg.members)}")
     amount = parse_amount(args.amount) if args.amount else bill.amount
-    when = parse_date(args.date) if args.date else date.today()
     description = validate_text(bill.title, "title")
     append_transactions(journal_path(args.vault), [Transaction(
         when, description,

@@ -136,21 +136,16 @@ def previous_due(bill: Bill) -> date | None:
     return _shift_months(bill.goal_date, -MONTHLY_STEP[bill.recurrence], bill.due_day)
 
 
-def already_paid(bill: Bill) -> bool:
-    """True if last_paid already covers this bill's current cycle.
+def already_paid(bill: Bill, paid_on: date) -> bool:
+    """True if paying on paid_on would be a duplicate (controller ruling R5).
 
-    A payment made for a cycle advances goal_date, so the payment lands just *before* the
-    new cycle's start (previous due date), and a double-tap would otherwise slip through.
-    The cycle is therefore counted from one due date earlier: last_paid in
-    (previous due of previous due, goal_date]. A late payment for the prior cycle can trip
-    this; --again overrides."""
-    if bill.last_paid is None:
-        return False
+    A once bill with any last_paid is paid. Otherwise a payment dated on or before the
+    previous due date pays a cycle whose predecessor has not come due yet, i.e. a cycle
+    ahead. A double-tap always lands there, because the first payment advanced goal_date.
+    Paying late, or on cadence for the next cycle, is allowed. --again overrides."""
     if bill.recurrence == "once":
-        return True
-    prev = previous_due(bill)
-    earlier = Bill(**{**bill.__dict__, "goal_date": prev})
-    return previous_due(earlier) < bill.last_paid <= bill.goal_date
+        return bill.last_paid is not None
+    return paid_on <= previous_due(bill)
 
 
 def find_bill(bills: list[Bill], query: str) -> Bill:
