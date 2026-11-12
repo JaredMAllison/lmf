@@ -16,6 +16,10 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
                                format_amount, has_transactions)
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
+from household.calsync import CalSyncError, SyncReport
+from household.calsync import reconcile as calendar_reconcile
+from household.calsync import resolve as calendar_resolve
+from household.vdir import VdirError, run_vdirsyncer
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
 
@@ -148,6 +152,86 @@ def cmd_event_add(args) -> int:
     return 0
 
 
+def calendar_config(vault) -> tuple[str, Path]:
+    """(timezone, absolute vdirsyncer config path); both are required for calendar commands."""
+    cfg = load_config(vault)
+    if not cfg.timezone:
+        raise ConfigError("household.yaml needs timezone (an IANA name such as "
+                          "America/Los_Angeles) for calendar commands")
+    if not cfg.vdirsyncer_config:
+        raise ConfigError("household.yaml needs vdirsyncer_config (path to vdirsyncer.conf; "
+                          "see vdirsyncer.conf.example)")
+    path = Path(cfg.vdirsyncer_config).expanduser()
+    if not path.is_absolute():
+        path = Path(vault) / path
+    if not path.is_file():
+        raise ConfigError(f"vdirsyncer_config {path} does not exist")
+    return cfg.timezone, path
+
+
+def pull(config: Path, force: bool = False) -> None:
+    """First sync. vdirsyncer wants `discover` once per pair; run it when it asks.
+
+    vdirsyncer has its own guard for a remote that was emptied completely; --force lifts it
+    (`--force-delete`) on the same terms as the reconcile guard: only if the deletions are real.
+    """
+    args = ["sync", "--force-delete"] if force else ["sync"]
+    try:
+        run_vdirsyncer(config, *args)
+    except VdirError as e:
+        text = str(e)
+        if "completely emptied" in text:
+            raise VdirError(f"{text}\nRe-run with --force only if the deletions are real.") from e
+        if "discover" not in text:
+            raise
+        run_vdirsyncer(config, "discover")
+        run_vdirsyncer(config, *args)
+
+
+def print_report(r: SyncReport) -> None:
+    lines = [("created note", r.notes_created), ("updated note", r.notes_updated),
+             ("wrote calendar copy", r.ics_written), ("cancelled", r.cancelled),
+             ("recreated note", r.notes_recreated)]
+    for label, items in lines:
+        if items:
+            print(f"{label}: {', '.join(items)}")
+    for item in r.conflicts:
+        print(f"conflict: {item} changed on both sides; resolve with "
+              f"`calendar resolve {item!r} --keep note|calendar`")
+    for w in r.warnings:
+        print(f"warning: {w}")
+    if not any(items for _, items in lines) and not r.conflicts and not r.warnings:
+        print("calendar already in sync")
+
+
+def cmd_calendar_sync(args) -> int:
+    tz, config = calendar_config(args.vault)
+    if not args.no_network:
+        pull(config, args.force)                       # a failure here has touched nothing
+    try:
+        report = calendar_reconcile(Path(args.vault), tz, force=args.force)
+    except CalSyncError as e:
+        if "refusing to cancel" in str(e):
+            raise CalSyncError(f"{e}. Re-run with --force only if those deletions are real.") from e
+        raise
+    print_report(report)
+    if not args.no_network:
+        try:
+            run_vdirsyncer(config, "sync")
+        except VdirError as e:
+            print(f"error: {e}\nlocal changes are saved and will push on the next sync",
+                  file=sys.stderr)
+            return 1
+    return 0
+
+
+def cmd_calendar_resolve(args) -> int:
+    tz, _ = calendar_config(args.vault)
+    calendar_resolve(Path(args.vault), args.event, args.keep, tz)
+    print(f"resolved {args.event!r}: kept the {args.keep}; run `calendar sync` to propagate")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -204,6 +288,20 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--description")
     e.add_argument("--rrule", help="RFC 5545 recurrence rule, e.g. FREQ=WEEKLY;BYDAY=MO")
     e.set_defaults(func=cmd_event_add)
+    p = sub.add_parser("calendar", help="two-way calendar sync (vdirsyncer)")
+    csub = p.add_subparsers(dest="calendar_command", required=True)
+    c = csub.add_parser("sync", help="pull, reconcile notes with the calendar, push")
+    c.add_argument("--vault", default=".")
+    c.add_argument("--no-network", action="store_true",
+                   help="reconcile only; do not run vdirsyncer")
+    c.add_argument("--force", action="store_true",
+                   help="allow cancelling many events that vanished from the calendar at once")
+    c.set_defaults(func=cmd_calendar_sync)
+    c = csub.add_parser("resolve", help="settle an event changed on both sides")
+    c.add_argument("event", help="event title, file name or uid")
+    c.add_argument("--keep", required=True, choices=["note", "calendar"])
+    c.add_argument("--vault", default=".")
+    c.set_defaults(func=cmd_calendar_resolve)
     return parser
 
 
@@ -211,7 +309,8 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (BillError, BulletinError, ConfigError, EventError, JournalError, MoneyError) as e:
+    except (BillError, BulletinError, CalSyncError, ConfigError, EventError,
+            JournalError, MoneyError, VdirError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

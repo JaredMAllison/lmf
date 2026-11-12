@@ -277,8 +277,7 @@ def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
     if (len(vanished) > MASS_VANISH_MIN and len(vanished) * 2 > len(state)
             and not force):
         raise CalSyncError(f"{len(vanished)} of {len(state)} known events vanished from the "
-                           f"calendar folder; refusing to cancel them (rerun with force "
-                           f"if that is intended)")
+                           f"calendar folder; refusing to cancel them")
 
     new_state: dict = {}
     for uid in sorted(set(notes) | set(icss) | set(state)):

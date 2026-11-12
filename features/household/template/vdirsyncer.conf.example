@@ -1,0 +1,39 @@
+# vdirsyncer config for the household calendar. Copy to vdirsyncer.conf (kept OUT of version
+# control if you put anything sensitive here) and point household.yaml's vdirsyncer_config at it.
+# Nothing in this file is a secret: credentials are fetched from the system keyring at run time.
+#
+# One-time setup:  secret-tool store --label="household client id" service household key client_id
+#                  (and the same for client_secret), then `vdirsyncer -c vdirsyncer.conf discover`
+#                  by hand once (it opens a browser for Google consent).
+
+[general]
+# vdirsyncer's own sync bookkeeping. Outside the vault on purpose.
+status_path = "~/.local/share/household/vdirsyncer-status/"
+
+[pair household]
+a = "local"
+b = "remote"
+collections = null
+# On a true two-sided clash the calendar copy wins here; the household CLI keeps both
+# versions in the note regardless and asks the seat holder (calendar resolve).
+conflict_resolution = "b wins"
+
+[storage local]
+type = "filesystem"
+# The vault's local .ics folder. Use the absolute path to your vault.
+path = "/path/to/your/vault/Events/.ics"
+fileext = ".ics"
+
+[storage remote]
+type = "google_calendar"
+# The OAuth token is kept outside the vault.
+token_file = "~/.local/share/household/google-token"
+client_id.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "client_id"]
+client_secret.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "client_secret"]
+
+# --- Alternative: Nextcloud (or any CalDAV server). Replace the [storage remote] block above. ---
+# [storage remote]
+# type = "caldav"
+# url = "https://cloud.example.org/remote.php/dav/"
+# username.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "caldav_user"]
+# password.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "caldav_password"]
