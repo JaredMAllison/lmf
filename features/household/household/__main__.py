@@ -10,6 +10,7 @@ from household.config import Config, ConfigError, load_config
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                has_transactions)
 from household.reconcile import reconcile
+from household.bulletin import record_posted, render_bulletin
 from household.money import MoneyError, parse_amount, validate_text
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
@@ -104,6 +105,14 @@ def cmd_reconcile(args) -> int:
     return 0
 
 
+def cmd_bulletin(args) -> int:
+    on = parse_date(args.date) if args.date else date.today()
+    print(render_bulletin(Path(args.vault), on, args.days), end="")
+    if args.posted:
+        record_posted(Path(args.vault), on)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -134,6 +143,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--balance", required=True)
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.set_defaults(func=cmd_reconcile)
+    p = sub.add_parser("bulletin", help="print the house bulletin (--posted records it as sent)")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--days", type=int, default=14, help="bill window in days (default 14)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--posted", action="store_true", help="also record today as the last bulletin")
+    p.set_defaults(func=cmd_bulletin)
     return parser
 
 
