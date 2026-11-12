@@ -9,6 +9,7 @@ from household.bills import BillError, already_paid, find_bill, load_bills, mark
 from household.config import Config, ConfigError, load_config
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                has_transactions)
+from household.reconcile import reconcile
 from household.money import MoneyError, parse_amount, validate_text
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
@@ -92,6 +93,17 @@ def cmd_pay(args) -> int:
     return 0
 
 
+def cmd_reconcile(args) -> int:
+    stated = parse_amount(args.balance)
+    on = parse_date(args.date) if args.date else date.today()
+    r = reconcile(Path(args.vault), stated, on)
+    if r.matched:
+        print(f"matched: ledger and bank agree at {r.computed} on {on}")
+    else:
+        print(f"not matched: bank {r.stated}, ledger {r.computed}; flagged in Ledger/mismatches.md")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -117,6 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.add_argument("--again", action="store_true", help="record even if already paid this cycle")
     p.set_defaults(func=cmd_pay)
+    p = sub.add_parser("reconcile", help="compare the bank's stated balance with the ledger")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--balance", required=True)
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.set_defaults(func=cmd_reconcile)
     return parser
 
 

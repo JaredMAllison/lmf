@@ -24,6 +24,7 @@ class JournalError(Exception):
 class Posting:
     account: str
     amount: Decimal | None = None
+    assertion: Decimal | None = None  # balance assertion, rendered as "= $X"
 
 
 @dataclass
@@ -64,7 +65,14 @@ def render(txn: Transaction) -> str:
     for p in txn.postings:
         if not ACCOUNT_RE.fullmatch(p.account):
             raise JournalError(f"invalid account name {p.account!r}")
-        lines.append(f"    {p.account}" + (f"  {format_amount(p.amount)}" if p.amount is not None else ""))
+        line = f"    {p.account}"
+        if p.amount is not None:
+            line += f"  {format_amount(p.amount)}"
+        if p.assertion is not None:
+            if not isinstance(p.assertion, Decimal) or not p.assertion.is_finite():
+                raise JournalError("balance assertion must be a finite Decimal")
+            line += f" = {format_amount(p.assertion)}"
+        lines.append(line)
     return "\n".join(lines) + "\n"
 
 
