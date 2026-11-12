@@ -83,7 +83,7 @@ def cmd_pay(args) -> int:
         comment=f"bill:{bill.path.stem}")])
     try:
         mark_paid(bill, when)
-    except OSError as e:
+    except (OSError, ValueError) as e:
         print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
               f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
               file=sys.stderr)

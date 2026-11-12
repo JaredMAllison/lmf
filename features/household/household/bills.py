@@ -105,7 +105,7 @@ def load_bills(vault: Path) -> list[Bill]:
     if not folder.is_dir():
         return []
     return [load_bill(p, cfg.members, cfg.categories)
-            for p in sorted(folder.glob("*.md")) if not p.name.startswith("_")]
+            for p in sorted(folder.glob("*.md")) if not p.name.startswith(("_", "."))]
 
 
 def _shift_months(d: date, months: int, due_day: int) -> date:
@@ -143,6 +143,8 @@ def already_paid(bill: Bill, paid_on: date) -> bool:
     previous due date pays a cycle whose predecessor has not come due yet, i.e. a cycle
     ahead. A double-tap always lands there, because the first payment advanced goal_date.
     Paying late, or on cadence for the next cycle, is allowed. --again overrides."""
+    if bill.status == "done":
+        return True
     if bill.recurrence == "once":
         return bill.last_paid is not None
     return paid_on <= previous_due(bill)
@@ -188,7 +190,7 @@ def mark_paid(bill: Bill, paid_on: date) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".bill-", suffix=".md")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", newline="") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(new_text)
         os.chmod(tmp, path.stat().st_mode & 0o7777)
         os.replace(tmp, path)

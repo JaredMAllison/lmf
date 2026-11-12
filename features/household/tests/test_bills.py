@@ -1,3 +1,5 @@
+import os
+import re
 import subprocess
 import sys
 from datetime import date
@@ -92,7 +94,6 @@ def test_pay_by_member_records_given(vault):
     assert balance(j, "equity:members:bob") == Decimal("-120.50")
     assert balance(j, "assets:shared-checking") == Decimal("0")
     accounts = run_hledger(j, "accounts")
-    import re
     assert not re.search(r"receivable|payable|owe", accounts)
     printed = run_hledger(j, "print")
     assert "Electric Co" in printed and "bill:electric" in printed
@@ -185,7 +186,8 @@ def test_mark_paid_appends_missing_keys(vault):
 
 @requires_hledger
 def test_note_write_failure_names_both_files(vault):
-    import os
+    if os.geteuid() == 0:
+        pytest.skip("root ignores directory permissions")
     write_bill(vault)
     j = vault / "Ledger" / "house.journal"
     os.chmod(vault / "Bills", 0o500)
@@ -193,8 +195,23 @@ def test_note_write_failure_names_both_files(vault):
         r = run_cli("pay", "electric", "--date", "2026-11-10", "--vault", str(vault))
     finally:
         os.chmod(vault / "Bills", 0o700)
-    if os.geteuid() == 0:
-        pytest.skip("root ignores directory permissions")
     assert r.returncode != 0
     assert "house.journal" in r.stderr and "electric.md" in r.stderr
     assert balance(j, "expenses:house:utilities") == Decimal("120.50")
+
+
+@requires_hledger
+def test_done_bill_refused_without_again(vault):
+    write_bill(vault, recurrence="once", due_day=None, goal="2026-11-15")
+    p = vault / "Bills" / "electric.md"
+    p.write_text(p.read_text().replace("status: queued", "status: done"))
+    r = run_cli("pay", "electric", "--date", "2026-11-10", "--vault", str(vault))
+    assert r.returncode != 0 and "already paid" in r.stderr
+    r = run_cli("pay", "electric", "--date", "2026-11-10", "--again", "--vault", str(vault))
+    assert r.returncode == 0, r.stderr
+
+
+def test_load_bills_skips_dotfiles(vault):
+    p = write_bill(vault)
+    (vault / "Bills" / ".bill-abc.md").write_text(p.read_text())
+    assert [b.path.name for b in load_bills(vault)] == ["electric.md"]
