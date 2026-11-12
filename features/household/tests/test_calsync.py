@@ -439,3 +439,27 @@ def test_malformed_state_entry_raises(vault):
     (vault / "Events" / ".sync-state.json").write_text('{"u1@household": {"note": "x"}}')
     with pytest.raises(CalSyncError, match="u1@household"):
         sync(vault)
+
+
+def test_unreadable_fallback_ics_is_skipped_not_cancelled(vault):
+    add_note(vault, uid="a/b@household", title="Slash")
+    add_note(vault, uid="a:b@household", title="Colon")
+    sync(vault)
+    fallback = [f for f in (vault / "Events" / ".ics").glob("*.ics") if "-" in f.stem.split("@")[-1]]
+    assert len(fallback) == 1
+    fallback[0].write_bytes(b"\x00 corrupt")
+    r = sync(vault)
+    assert r.cancelled == [] and any(fallback[0].name in w for w in r.warnings)
+    assert fallback[0].read_bytes() == b"\x00 corrupt"
+    assert all(e.status == "confirmed" for e in load_events(vault))
+
+
+def test_purged_cancelled_events_do_not_trip_guard(vault):
+    for k in range(6):
+        add_note(vault, uid=f"c{k}@household", title=f"Gone {k}", status="cancelled")
+    add_note(vault, uid="keep@household", title="Keep")
+    sync(vault)
+    for k in range(6):
+        ics_path(vault, f"c{k}@household").unlink()
+    r = sync(vault)
+    assert r.cancelled == []

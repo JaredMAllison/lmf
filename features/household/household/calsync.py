@@ -144,7 +144,8 @@ def _load_state(vault: Path) -> dict:
         if not (isinstance(e, dict) and isinstance(e.get("note"), str)
                 and isinstance(e.get("note_hash"), str)
                 and (e.get("ics_hash") is None or isinstance(e.get("ics_hash"), str))
-                and "ics_hash" in e):
+                and "ics_hash" in e
+                and (e.get("ics") is None or isinstance(e.get("ics"), str))):
             raise CalSyncError(f"{p}: malformed sync state entry for {key!r}")
     return data
 
@@ -203,28 +204,30 @@ def _load_ics(vault: Path, tz: str, known: int = 0):
     return found, errors
 
 
-def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None) -> bytes:
+def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None) -> tuple[bytes, Path]:
     data = event_to_ics(event, tz, found.data if found else None)
     if found:
         _atomic_write(found.path, data)
-        return data
+        return data, found.path
     folder = vault / "Events" / ".ics"
     path = folder / f"{uid_safe(event.uid)}.ics"
     try:
         _atomic_write(path, data, exclusive=True)
-    except FileExistsError:  # another uid sanitizes to the same name: never overwrite it
+    except FileExistsError:  # another uid, or an unreadable file, holds the name: keep it
         digest = hashlib.sha256(event.uid.encode("utf-8")).hexdigest()[:8]
-        _atomic_write(folder / f"{uid_safe(event.uid)}-{digest}.ics", data)
-    return data
+        path = folder / f"{uid_safe(event.uid)}-{digest}.ics"
+        _atomic_write(path, data, exclusive=True)
+    return data, path
 
 
 def _rel(vault: Path, path: Path) -> str:
     return path.relative_to(vault).as_posix()
 
 
-def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes) -> dict:
+def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes,
+           ics_path: Path) -> dict:
     return {"note": _rel(vault, note_path), "note_hash": note_hash(fields),
-            "ics_hash": sha(ics_bytes)}
+            "ics_hash": sha(ics_bytes), "ics": ics_path.name}
 
 
 # ---------- reconcile ----------
@@ -247,7 +250,8 @@ def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
         uid = _salvage_uid(path, r"^UID:(.+)$")
         if uid:
             blocked.add(uid)
-        blocked.update(u for u in state if uid_safe(u) + ".ics" == path.name)
+        blocked.update(u for u, e in state.items()
+                       if e.get("ics") == path.name or uid_safe(u) + ".ics" == path.name)
 
     notes: dict[str, Event] = {}
     for ev in note_list:
@@ -268,7 +272,8 @@ def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
             icss[uid] = item
 
     vanished = [u for u, e in state.items() if u in notes and u not in icss
-                and u not in blocked and e["ics_hash"] is not None]
+                and u not in blocked and e["ics_hash"] is not None
+                and notes[u].status != "cancelled"]
     if (len(vanished) > MASS_VANISH_MIN and len(vanished) * 2 > len(state)
             and not force):
         raise CalSyncError(f"{len(vanished)} of {len(state)} known events vanished from the "
@@ -311,7 +316,7 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
             report.notes_recreated.append(note.title)
             report.warnings.append(f"note for {note.title!r} was deleted; recreated it "
                                    f"from the calendar")
-        return _entry(vault, path, note_fields(note), i.data)
+        return _entry(vault, path, note_fields(note), i.data, i.path)
 
     nf = note_fields(n)
 
@@ -324,14 +329,14 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
             n = _parse(write_event(vault, replace(n, status="cancelled")))
             nf = note_fields(n)
             report.cancelled.append(n.title)
-        data = _write_ics(vault, n, tz, None)
+        data, ipath = _write_ics(vault, n, tz, None)
         report.ics_written.append(n.title)
-        return _entry(vault, n.path, nf, data)
+        return _entry(vault, n.path, nf, data, ipath)
 
     if_ = canon(i.fields)
     if old is None:
         if nf == if_:
-            return _entry(vault, n.path, nf, i.data)
+            return _entry(vault, n.path, nf, i.data, i.path)
         write_event(vault, replace(n, sync_conflict=True))
         report.conflicts.append(n.title)
         return None
@@ -342,19 +347,19 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
     ics_changed = note_hash(if_) != old["note_hash"]
     if note_changed and ics_changed:
         if nf == if_:  # also covers a run interrupted after one side was written
-            return _entry(vault, n.path, nf, i.data)
+            return _entry(vault, n.path, nf, i.data, i.path)
         write_event(vault, replace(n, sync_conflict=True))
         report.conflicts.append(n.title)
         return old
     if note_changed:
-        data = _write_ics(vault, n, tz, i)
+        data, ipath = _write_ics(vault, n, tz, i)
         report.ics_written.append(n.title)
-        return _entry(vault, n.path, nf, data)
+        return _entry(vault, n.path, nf, data, ipath)
     if ics_changed and nf != if_:
         n = _parse(write_event(vault, _event_from(i.fields, n.path)))
         report.notes_updated.append(n.title)
         nf = note_fields(n)
-    return _entry(vault, n.path, nf, i.data)
+    return _entry(vault, n.path, nf, i.data, i.path)
 
 
 # ---------- resolve ----------
@@ -382,11 +387,11 @@ def resolve(vault: Path, query: str, keep: Literal["note", "calendar"], tz: str)
     state = _load_state(vault)
     if keep == "note":
         note = _parse(write_event(vault, replace(n, sync_conflict=False)))
-        data = _write_ics(vault, note, tz, i)
+        data, ipath = _write_ics(vault, note, tz, i)
     else:
         if i is None:
             raise CalSyncError(f"no calendar copy of {n.title!r} to keep")
         note = _parse(write_event(vault, _event_from(i.fields, n.path)))
-        data = i.data
-    state[n.uid] = _entry(vault, note.path, note_fields(note), data)
+        data, ipath = i.data, i.path
+    state[n.uid] = _entry(vault, note.path, note_fields(note), data, ipath)
     _save_state(vault, state)
