@@ -36,12 +36,20 @@ def load_config(vault: Path) -> Config:
     for m in members:
         if not isinstance(m, str) or not MEMBER_RE.match(m):
             raise ConfigError(f"invalid member name {m!r}: use lowercase letters, digits, hyphens")
+    if len(set(members)) != len(members):
+        raise ConfigError("duplicate member in members")
     seat = data.get("seat_holder")
     if seat not in members:
         raise ConfigError(f"seat_holder {seat!r} is not in members")
     categories = data.get("categories") or []
     if not isinstance(categories, list) or not all(isinstance(c, str) for c in categories):
         raise ConfigError("categories must be a list of names")
+    for c in categories:
+        # Categories become hledger account segments, so they get the same strict check.
+        if not MEMBER_RE.match(c):
+            raise ConfigError(f"invalid category name {c!r}: use lowercase letters, digits, hyphens")
+    if len(set(categories)) != len(categories):
+        raise ConfigError("duplicate category in categories")
     return Config(
         members=list(members),
         seat_holder=seat,

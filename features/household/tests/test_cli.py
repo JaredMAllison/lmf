@@ -68,3 +68,41 @@ def test_template_journal_checks(vault):
     r = subprocess.run(["hledger", "-f", str(vault / "Ledger/house.journal"), "check"],
                        capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
+
+
+def test_config_rejects_bad_category(vault):
+    for bad in ('"a b"', '"x;y"'):
+        _write(vault, f"members: [alice]\nseat_holder: alice\ncategories: [{bad}]\n")
+        with pytest.raises(ConfigError):
+            load_config(vault)
+
+
+def test_config_rejects_duplicate_member(vault):
+    _write(vault, "members: [alice, alice]\nseat_holder: alice\ncategories: [rent]\n")
+    with pytest.raises(ConfigError):
+        load_config(vault)
+
+
+@requires_hledger
+def test_open_once_only(vault):
+    r = run_cli("open", "--vault", str(vault), "--date", "2026-01-01", "--balance", "$500")
+    assert r.returncode == 0, r.stderr
+    j = (vault / "Ledger/house.journal").read_bytes()
+    r = run_cli("open", "--vault", str(vault), "--date", "2026-01-02", "--balance", "10")
+    assert r.returncode != 0
+    assert (vault / "Ledger/house.journal").read_bytes() == j
+
+
+@requires_hledger
+def test_contribute_unknown_member_refused(vault):
+    j = (vault / "Ledger/house.journal").read_bytes()
+    r = run_cli("contribute", "--vault", str(vault), "--member", "mallory", "--amount", "5")
+    assert r.returncode != 0
+    assert (vault / "Ledger/house.journal").read_bytes() == j
+
+
+@requires_hledger
+def test_contribute_records(vault):
+    r = run_cli("contribute", "--vault", str(vault), "--member", "bob", "--amount", "$25", "--date", "2026-01-03")
+    assert r.returncode == 0, r.stderr
+    assert "equity:members:bob" in (vault / "Ledger/house.journal").read_text()
