@@ -35,6 +35,10 @@ class CalSyncError(Exception):
     pass
 
 
+class MassVanishError(CalSyncError):
+    """Many events vanished from the calendar folder at once; --force lifts this guard."""
+
+
 @dataclass
 class SyncReport:
     notes_created: list[str] = field(default_factory=list)
@@ -44,6 +48,9 @@ class SyncReport:
     conflicts: list[str] = field(default_factory=list)
     notes_recreated: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # The state reconcile computed. Saved by reconcile itself unless save=False, in which case
+    # the caller saves it (save_state) once the calendar push has succeeded.
+    state: dict = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -155,6 +162,31 @@ def _save_state(vault: Path, state: dict) -> None:
                   (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def save_state(vault: Path, state: dict) -> None:
+    _save_state(Path(vault), state)
+
+
+def check_local_integrity(vault: Path) -> list[str]:
+    """Names of recorded .ics files that are missing from Events/.ics.
+
+    vdirsyncer treats a local deletion as a real one and pushes it to the calendar, so this
+    runs before it. A cancelled note's calendar copy may legitimately be gone.
+    """
+    vault = Path(vault)
+    state = _load_state(vault)
+    notes, _ = load_notes_tolerant(vault)
+    cancelled = {e.uid for e in notes if e.status == "cancelled"}
+    folder = vault / "Events" / ".ics"
+    missing = []
+    for uid, e in sorted(state.items()):
+        if e["ics_hash"] is None or uid in cancelled:
+            continue
+        name = e.get("ics") or uid_safe(uid) + ".ics"
+        if not (folder / name).is_file():
+            missing.append(name)
+    return missing
+
+
 def _salvage_uid(path: Path, pattern: str) -> str | None:
     try:
         raw = path.read_bytes()
@@ -232,7 +264,7 @@ def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes,
 
 # ---------- reconcile ----------
 
-def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
+def reconcile(vault: Path, tz: str, *, force: bool = False, save: bool = True) -> SyncReport:
     vault = Path(vault)
     report = SyncReport()
     state = _load_state(vault)
@@ -276,7 +308,7 @@ def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
                 and notes[u].status != "cancelled"]
     if (len(vanished) > MASS_VANISH_MIN and len(vanished) * 2 > len(state)
             and not force):
-        raise CalSyncError(f"{len(vanished)} of {len(state)} known events vanished from the "
+        raise MassVanishError(f"{len(vanished)} of {len(state)} known events vanished from the "
                            f"calendar folder; refusing to cancel them")
 
     new_state: dict = {}
@@ -295,7 +327,9 @@ def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
         if entry is not None:
             new_state[uid] = entry
 
-    _save_state(vault, new_state)
+    report.state = new_state
+    if save:
+        _save_state(vault, new_state)
     return report
 
 

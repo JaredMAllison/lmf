@@ -1,6 +1,7 @@
-# vdirsyncer config for the household calendar. Copy to vdirsyncer.conf (kept OUT of version
-# control if you put anything sensitive here) and point household.yaml's vdirsyncer_config at it.
-# Nothing in this file is a secret: credentials are fetched from the system keyring at run time.
+# vdirsyncer config for the household calendar. Copy to vdirsyncer.conf and point
+# household.yaml's vdirsyncer_config at it. This file may be committed; never inline a secret:
+# credentials are fetched from the system keyring at run time (see the fetch lines).
+# The google_calendar storage needs the Python package aiohttp-oauthlib (SETUP covers it).
 #
 # One-time setup:  secret-tool store --label="household client id" service household key client_id
 #                  (and the same for client_secret), then `vdirsyncer -c vdirsyncer.conf discover`
@@ -14,8 +15,10 @@ status_path = "~/.local/share/household/vdirsyncer-status/"
 a = "local"
 b = "remote"
 collections = null
-# On a true two-sided clash the calendar copy wins here; the household CLI keeps both
-# versions in the note regardless and asks the seat holder (calendar resolve).
+# vdirsyncer's own tiebreak when the same file changed on both sides: the calendar copy
+# overwrites Events/.ics. The household CLI still keeps your note edit (it only reads the
+# .ics) and flags the event as a conflict for `calendar resolve`, so nothing is lost.
+# Never run vdirsyncer with --force-delete against this pair.
 conflict_resolution = "b wins"
 
 [storage local]
@@ -28,6 +31,9 @@ fileext = ".ics"
 type = "google_calendar"
 # The OAuth token is kept outside the vault.
 token_file = "~/.local/share/household/google-token"
+# Verify at setup (google_calendar normally discovers calendars itself; if you use the plain
+# caldav type against Google instead, this is the URL form, one per calendar):
+# url = "https://apidata.googleusercontent.com/caldav/v2/<calendar-id>/events/"
 client_id.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "client_id"]
 client_secret.fetch = ["command", "secret-tool", "lookup", "service", "household", "key", "client_secret"]
 

@@ -62,19 +62,6 @@ def test_sync_remote_delete_cancels(vdir_pair):
     assert "status: cancelled" not in notes["keeper.md"]
 
 
-def test_emptied_remote_needs_force(vdir_pair, capsys):
-    v = str(vdir_pair.vault)
-    add(vdir_pair.vault)
-    assert main(["calendar", "sync", "--vault", v]) == 0
-    remote_ics(vdir_pair.remote)[0].unlink()
-    capsys.readouterr()
-    assert main(["calendar", "sync", "--vault", v]) == 1
-    assert "--force" in capsys.readouterr().err
-    assert main(["calendar", "sync", "--force", "--vault", v]) == 0
-    note = next(p for p in (vdir_pair.vault / "Events").glob("*.md") if not p.name.startswith("_"))
-    assert "status: cancelled" in note.read_text()
-
-
 def test_no_network_runs_reconcile_only(vdir_pair, capsys):
     add(vdir_pair.vault)
     assert main(["calendar", "sync", "--no-network", "--vault", str(vdir_pair.vault)]) == 0
@@ -151,21 +138,6 @@ def test_missing_vdirsyncer_config_key_is_config_error(vault, capsys):
     assert "vdirsyncer_config" in capsys.readouterr().err
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
-def test_push_failure_after_reconcile_keeps_local_changes(vdir_pair, capsys):
-    add(vdir_pair.vault)
-    vdir_pair.remote.chmod(stat.S_IRUSR | stat.S_IXUSR)
-    try:
-        assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 1
-    finally:
-        vdir_pair.remote.chmod(stat.S_IRWXU)
-    err = capsys.readouterr().err
-    assert "saved" in err and "next sync" in err
-    assert list((vdir_pair.vault / "Events" / ".ics").glob("*.ics"))   # reconcile did run
-    assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 0   # and it recovers
-    assert len(remote_ics(vdir_pair.remote)) == 1
-
-
 def test_mass_vanish_guard_message_names_force(vdir_pair, capsys):
     v = str(vdir_pair.vault)
     for i in range(5):
@@ -177,7 +149,106 @@ def test_mass_vanish_guard_message_names_force(vdir_pair, capsys):
     assert main(["calendar", "sync", "--vault", v]) == 1
     err = capsys.readouterr().err
     assert "--force" in err and "only if" in err
-    assert main(["calendar", "sync", "--force", "--vault", v]) == 0
+    # vdirsyncer already pulled the deletions into Events/.ics, so a networked re-run is
+    # stopped by the local-integrity check; the forced path is reconcile-only.
+    assert main(["calendar", "sync", "--force", "--vault", v]) == 1
+    assert main(["calendar", "sync", "--no-network", "--force", "--vault", v]) == 0
+    cancelled = [t for t in note_texts(vdir_pair.vault).values() if "status: cancelled" in t]
+    assert len(cancelled) == 4
+
+
+def note_texts(vault):
+    return {p.name: p.read_text() for p in (vault / "Events").glob("*.md")
+            if not p.name.startswith("_")}
+
+
+def local_ics(vault):
+    return sorted((vault / "Events" / ".ics").glob("*.ics"))
+
+
+def test_local_wipe_refused_remote_intact(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    add(vdir_pair.vault, title="Second", start="2031-06-02 18:00")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    notes_before = note_texts(vdir_pair.vault)
+    for f in local_ics(vdir_pair.vault):
+        f.unlink()
+    for extra in ([], ["--force"]):
+        capsys.readouterr()
+        assert main(["calendar", "sync", *extra, "--vault", v]) == 1
+        err = capsys.readouterr().err
+        assert "git checkout" in err and "Traceback" not in err
+        assert len(remote_ics(vdir_pair.remote)) == 2
+        assert note_texts(vdir_pair.vault) == notes_before
+        assert not any("cancelled" in t for t in note_texts(vdir_pair.vault).values())
+
+
+def test_partial_local_deletion_refused_before_vdirsyncer(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    for i in range(5):
+        add(vdir_pair.vault, title=f"Event {i}", start=f"2031-07-0{i + 1}")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    notes_before = note_texts(vdir_pair.vault)
+    for f in local_ics(vdir_pair.vault)[:2]:
+        f.unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 1
+    assert "2 calendar file(s)" in capsys.readouterr().err
+    assert len(remote_ics(vdir_pair.remote)) == 5
+    assert note_texts(vdir_pair.vault) == notes_before
+
+
+def test_emptied_remote_fails_closed(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    notes_before = note_texts(vdir_pair.vault)
+    ics_before = [f.read_bytes() for f in local_ics(vdir_pair.vault)]
+    remote_ics(vdir_pair.remote)[0].unlink()
+    for extra in ([], ["--force"]):
+        capsys.readouterr()
+        assert main(["calendar", "sync", *extra, "--vault", v]) == 1
+        err = capsys.readouterr().err
+        assert "shared calendar appears empty" in err and "SOPs/calendar.md" in err
+        assert note_texts(vdir_pair.vault) == notes_before
+        assert [f.read_bytes() for f in local_ics(vdir_pair.vault)] == ics_before
+
+
+def fail_a_push(pair, title="Note edit"):
+    """Sync once, edit the note, then run a sync whose push fails (read-only remote)."""
+    v = str(pair.vault)
+    add(pair.vault)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    note = next(iter((pair.vault / "Events").glob("block-party.md")))
+    note.write_text(note.read_text().replace("Block party", title))
+    pair.remote.chmod(stat.S_IRUSR | stat.S_IXUSR)
+    try:
+        assert main(["calendar", "sync", "--vault", v]) == 1
+    finally:
+        pair.remote.chmod(stat.S_IRWXU)
+    return note
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_push_failure_then_phone_edit_is_conflict(vdir_pair, capsys):
+    note = fail_a_push(vdir_pair)
+    assert "will be flagged as conflicts" in capsys.readouterr().err
+    f = remote_ics(vdir_pair.remote)[0]
+    f.write_text(f.read_text().replace("SUMMARY:Block party", "SUMMARY:Phone edit"))
+    assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 0
+    text = note.read_text()
+    assert "Note edit" in text and "sync_conflict: true" in text
+    assert len(remote_ics(vdir_pair.remote)) == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_retry_after_push_failure_converges(vdir_pair):
+    note = fail_a_push(vdir_pair)
+    assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 0
+    assert "sync_conflict: true" not in note.read_text()
+    assert "SUMMARY:Note edit" in remote_ics(vdir_pair.remote)[0].read_text()
+    assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 0   # stays quiet
+    assert "sync_conflict: true" not in note.read_text()
 
 
 def test_run_vdirsyncer_wrapper_errors(tmp_path):
@@ -187,6 +258,8 @@ def test_run_vdirsyncer_wrapper_errors(tmp_path):
 
 def test_example_config_has_no_secrets():
     text = (ROOT / "template" / "vdirsyncer.conf.example").read_text()
+    assert not re.search(r"://[^/\s]*@", text), "no credentials in URLs"
+    assert not re.search(r"^\s*#?\s*token\s*=", text, re.M), "no inline token"
     for key in ("client_secret", "client_id", "password", "username"):
         for m in re.finditer(rf"^\s*#?\s*{key}\s*=\s*(.*)$", text, re.M):
             assert False, f"{key} must use fetch, found literal: {m.group(0)}"

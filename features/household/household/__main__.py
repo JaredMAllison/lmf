@@ -1,5 +1,6 @@
 """CLI: python -m household <command> --vault <path>. Later tasks add more subcommands."""
 import argparse
+import re
 import shutil
 import sys
 from datetime import date, datetime
@@ -16,7 +17,8 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
                                format_amount, has_transactions)
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
-from household.calsync import CalSyncError, SyncReport
+from household.calsync import (CalSyncError, MassVanishError, SyncReport,
+                               check_local_integrity, save_state)
 from household.calsync import reconcile as calendar_reconcile
 from household.calsync import resolve as calendar_resolve
 from household.vdir import VdirError, run_vdirsyncer
@@ -169,23 +171,50 @@ def calendar_config(vault) -> tuple[str, Path]:
     return cfg.timezone, path
 
 
-def pull(config: Path, force: bool = False) -> None:
-    """First sync. vdirsyncer wants `discover` once per pair; run it when it asks.
+EMPTIED_RE = re.compile(r'Storage "([^"]+)" was completely emptied')
 
-    vdirsyncer has its own guard for a remote that was emptied completely; --force lifts it
-    (`--force-delete`) on the same terms as the reconcile guard: only if the deletions are real.
-    """
-    args = ["sync", "--force-delete"] if force else ["sync"]
+
+def vdir_failure(e: VdirError, config: Path) -> VdirError:
+    """Translate vdirsyncer's "completely emptied" refusal. No flag automates either case:
+    `--force-delete` would propagate the emptiness to the other side, so we never pass it."""
+    text = str(e)
+    if "completely emptied" not in text:
+        return e
+    m = EMPTIED_RE.search(text)
+    side = None
+    if m:
+        name = m.group(1)
+        stores = re.findall(r"^\[storage\s+([^\]\s]+)\]", config.read_text(errors="replace"), re.M)
+        if name == "local" or (stores and name == stores[0]):
+            side = "local"
+        elif name == "remote" or (len(stores) > 1 and name == stores[1]):
+            side = "remote"
+    if side == "local":
+        return VdirError(f"{text}\nlocal calendar folder emptied: this is a local problem. Restore "
+                         "Events/.ics (e.g. git checkout) and re-run. Never use vdirsyncer "
+                         "--force-delete.")
+    if side == "remote":
+        return VdirError(f"{text}\nthe shared calendar appears empty: confirm in the calendar app "
+                         "before doing anything; see SOPs/calendar.md. Never use vdirsyncer "
+                         "--force-delete.")
+    return VdirError(f"{text}\nvdirsyncer refused because a side was emptied; stopping. Never use "
+                     "vdirsyncer --force-delete; see SOPs/calendar.md.")
+
+
+def vdir_sync(config: Path, *, discover: bool = False) -> None:
+    """One handler for every vdirsyncer sync. With discover=True it runs `discover` once if
+    vdirsyncer says the pair was never discovered (the only text match left: vdirsyncer
+    exposes no exit code for it)."""
     try:
-        run_vdirsyncer(config, *args)
+        try:
+            run_vdirsyncer(config, "sync")
+        except VdirError as e:
+            if not (discover and "vdirsyncer discover" in str(e)):
+                raise
+            run_vdirsyncer(config, "discover")
+            run_vdirsyncer(config, "sync")
     except VdirError as e:
-        text = str(e)
-        if "completely emptied" in text:
-            raise VdirError(f"{text}\nRe-run with --force only if the deletions are real.") from e
-        if "discover" not in text:
-            raise
-        run_vdirsyncer(config, "discover")
-        run_vdirsyncer(config, *args)
+        raise vdir_failure(e, config) from e
 
 
 def print_report(r: SyncReport) -> None:
@@ -205,23 +234,36 @@ def print_report(r: SyncReport) -> None:
 
 
 def cmd_calendar_sync(args) -> int:
+    vault = Path(args.vault)
     tz, config = calendar_config(args.vault)
-    if not args.no_network:
-        pull(config, args.force)                       # a failure here has touched nothing
+    network = not args.no_network
+    if network:
+        # vdirsyncer would push a local deletion to the calendar, so check first. Ignores --force.
+        missing = check_local_integrity(vault)
+        if missing:
+            shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+            raise CalSyncError(
+                f"{len(missing)} calendar file(s) recorded as synced are missing from "
+                f"Events/.ics ({shown}); not running vdirsyncer, so nothing reaches the "
+                "calendar. Restore Events/.ics (e.g. git checkout) and re-run. --force does "
+                "not override this.")
+        vdir_sync(config, discover=True)   # a failure here has touched nothing
     try:
-        report = calendar_reconcile(Path(args.vault), tz, force=args.force)
-    except CalSyncError as e:
-        if "refusing to cancel" in str(e):
-            raise CalSyncError(f"{e}. Re-run with --force only if those deletions are real.") from e
-        raise
+        report = calendar_reconcile(vault, tz, force=args.force, save=not network)
+    except MassVanishError as e:
+        raise CalSyncError(f"{e}. Re-run with --force only if those deletions are real "
+                            "(vdirsyncer has already pulled them into Events/.ics, so use "
+                            "`calendar sync --no-network --force`, then `calendar sync`).") from e
     print_report(report)
-    if not args.no_network:
+    if network:
         try:
-            run_vdirsyncer(config, "sync")
+            vdir_sync(config)
         except VdirError as e:
-            print(f"error: {e}\nlocal changes are saved and will push on the next sync",
-                  file=sys.stderr)
+            print(f"error: {e}\nlocal notes are updated; the calendar push failed; the next sync "
+                  "will retry, and any edits made on phones meanwhile will be flagged as "
+                  "conflicts, not overwritten.", file=sys.stderr)
             return 1
+        save_state(vault, report.state)    # the state advances only once the push succeeded
     return 0
 
 
@@ -295,7 +337,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--no-network", action="store_true",
                    help="reconcile only; do not run vdirsyncer")
     c.add_argument("--force", action="store_true",
-                   help="allow cancelling many events that vanished from the calendar at once")
+                   help="allow cancelling many events that vanished from the calendar folder at "
+                        "once (lifts only that guard; never passes --force-delete to vdirsyncer)")
     c.set_defaults(func=cmd_calendar_sync)
     c = csub.add_parser("resolve", help="settle an event changed on both sides")
     c.add_argument("event", help="event title, file name or uid")
