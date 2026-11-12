@@ -119,3 +119,45 @@ def test_slug_deduplicated(vault):
     b = write_event(vault, _event(title="Same"))
     c = write_event(vault, _event(title="Same"))
     assert [p.name for p in (a, b, c)] == ["same.md", "same-2.md", "same-3.md"]
+
+
+def test_nel_round_trips(vault):
+    title, desc = "a\x85b c", "x y\x85"
+    path = write_event(vault, _event(title=title, description=desc))
+    (loaded,) = load_events(vault)
+    assert loaded.title == title and loaded.description == desc
+    path.unlink()
+    path = write_event(vault, _event(title="Café ☕"))
+    assert "Café ☕" in path.read_text(encoding="utf-8")
+
+
+def test_event_title_allows_semicolon_and_leading_year(vault):
+    for t in ("Mom; Dad dinner", "2026 planning"):
+        assert main(["event", "add", "--vault", str(vault), "--title", t,
+                     "--start", "2026-03-05"]) == 0
+    assert {e.title for e in load_events(vault)} == {"Mom; Dad dinner", "2026 planning"}
+
+
+def test_event_text_limits(vault, capsys):
+    base = ["event", "add", "--vault", str(vault), "--start", "2026-03-05"]
+    assert main(base + ["--title", "x" * 201]) == 1
+    assert main(base + ["--title", "a\nb"]) == 1
+    assert main(base + ["--title", "ok", "--location", "a\nb"]) == 1
+    assert main(base + ["--title", "ok", "--description", "x" * 4001]) == 1
+    assert main(base + ["--title", "ok", "--description", "a\x00b"]) == 1
+    assert main(base + ["--title", "x" * 200, "--description", "l1\n\tl2"]) == 0
+    assert "must not be empty" not in capsys.readouterr().out
+    (e,) = load_events(vault)
+    assert e.description == "l1\n\tl2"
+
+
+def test_bad_rrule_rejected(vault, capsys):
+    assert main(["event", "add", "--vault", str(vault), "--title", "T",
+                 "--start", "2026-03-05", "--rrule", "FREQ=SOMETIMES"]) == 1
+    assert "rrule" in capsys.readouterr().err
+    assert load_events(vault) == []
+    bad = vault / "Events" / "bad.md"
+    bad.write_text("---\ntype: event\nuid: x@household\ntitle: T\nstart: 2026-03-01\n"
+                   "rrule: FREQ=SOMETIMES\n---\n")
+    with pytest.raises(EventError, match="bad.md"):
+        load_events(vault)

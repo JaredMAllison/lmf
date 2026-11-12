@@ -8,7 +8,8 @@ from pathlib import Path
 from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
 from household.bulletin import BulletinError, record_posted, render_bulletin
 from household.config import Config, ConfigError, load_config
-from household.events import (Event, EventError, check_span, new_uid,
+from household.events import (Event, EventError, check_rrule, check_span, new_uid,
+                              validate_event_text,
                               parse_when, write_event)
 from household.forecast import expense_forecast
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
@@ -127,20 +128,20 @@ def cmd_forecast(args) -> int:
 
 
 def cmd_event_add(args) -> int:
-    title = validate_text(args.title, "title")
+    title = validate_event_text(args.title, "title")
     start = parse_when(args.start, "--start", "event")
     end = parse_when(args.end, "--end", "event") if args.end else None
     check_span(start, end, "event")
-    for name, text in (("location", args.location), ("description", args.description),
-                       ("rrule", args.rrule)):
-        if text and name != "description" and any(c in text for c in "\r\n\0"):
-            raise MoneyError(f"{name} must be a single line")
-    rrule = (args.rrule or "").strip()
+    location = validate_event_text(args.location, "location", required=False)
+    description = validate_event_text(args.description, "description", multiline=True,
+                                      max_len=4000, required=False)
+    rrule = validate_event_text(args.rrule, "rrule", required=False)
     if rrule.upper().startswith("RRULE:"):
         rrule = rrule[6:]
+    check_rrule(rrule, start, "--rrule")
     event = Event(path=None, uid=new_uid(), title=title, start=start, end=end,
-                  all_day=not isinstance(start, datetime), location=(args.location or "").strip(),
-                  description=(args.description or "").strip(), rrule=rrule,
+                  all_day=not isinstance(start, datetime), location=location,
+                  description=description, rrule=rrule,
                   status="confirmed", sync_conflict=False)
     path = write_event(Path(args.vault), event)
     print(f"created {path}")

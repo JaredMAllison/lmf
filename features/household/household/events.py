@@ -7,12 +7,14 @@ Naive datetimes are local time in Config.timezone."""
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path
 
 import yaml
+from dateutil.rrule import rrulestr
 
 DATE_FMT = "%Y-%m-%d"
 DATETIME_FMT = "%Y-%m-%d %H:%M"
@@ -103,6 +105,7 @@ def _parse(path: Path) -> Event:
     all_day = not isinstance(start, datetime)
     if "all_day" in data and data["all_day"] is not all_day:
         raise EventError(f"{path}: all_day does not match the form of start")
+    check_rrule(str(data.get("rrule") or ""), start, path)
     return Event(path=path, uid=str(data["uid"]), title=str(data["title"]), start=start,
                  end=end, all_day=all_day, location=str(data.get("location") or ""),
                  description=str(data.get("description") or ""),
@@ -130,8 +133,41 @@ def _fields(event: Event) -> dict:
 
 
 def _dump(data: dict) -> str:
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True, default_flow_style=False,
-                          width=10**6)
+    """Dump, then prove the result reads back identical. allow_unicode keeps accents readable
+    but PyYAML mangles NEL and the line/paragraph separators; fall back to escaping."""
+    for unicode_ok in (True, False):
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=unicode_ok,
+                              default_flow_style=False, width=10**6)
+        if yaml.safe_load(text) == data:
+            return text
+    raise EventError("event text cannot be stored in frontmatter without changing it")
+
+
+def validate_event_text(value: str, field: str, *, multiline: bool = False,
+                        max_len: int = 200, required: bool = True) -> str:
+    """Calendar-specific free-text check (event text never reaches the journal, so the
+    ledger's validate_text does not apply)."""
+    text = (value or "").strip()
+    if required and not text:
+        raise EventError(f"{field} must not be empty")
+    if len(text) > max_len:
+        raise EventError(f"{field} is longer than {max_len} characters")
+    allowed = "\n\t" if multiline else ""
+    for c in text:
+        if c not in allowed and unicodedata.category(c) in ("Cc", "Zl", "Zp"):
+            raise EventError(f"{field} contains a control character")
+    return text
+
+
+def check_rrule(rrule: str, start, path) -> None:
+    """Reject an RRULE dateutil cannot parse against this start."""
+    if not rrule:
+        return
+    dtstart = start if isinstance(start, datetime) else datetime.combine(start, datetime.min.time())
+    try:
+        rrulestr(rrule, dtstart=dtstart)
+    except (ValueError, TypeError, KeyError) as e:
+        raise EventError(f"{path}: invalid rrule {rrule!r}: {e}") from e
 
 
 def slugify(title: str) -> str:
