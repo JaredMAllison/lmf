@@ -159,3 +159,85 @@ def test_existing_without_master_raises():
             b"RECURRENCE-ID:20260701T190000Z\r\nDTSTART:20260701T190000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
     with pytest.raises(IcsError):
         event_to_ics(make(uid="u1"), TZ, existing=data)
+
+
+UTC_RECURRING = (
+    b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Phone//EN\r\n"
+    b"BEGIN:VEVENT\r\nUID:u1@household\r\nDTSTART:20261112T170000Z\r\nDTEND:20261112T180000Z\r\n"
+    b"SUMMARY:Old\r\nRRULE:FREQ=WEEKLY\r\nEXDATE:20261119T170000Z\r\nEND:VEVENT\r\n"
+    b"BEGIN:VEVENT\r\nUID:u1@household\r\nRECURRENCE-ID:20261126T170000Z\r\n"
+    b"DTSTART:20261126T190000Z\r\nDTEND:20261126T200000Z\r\nSUMMARY:Moved\r\nEND:VEVENT\r\n"
+    b"END:VCALENDAR\r\n"
+)
+
+
+def _note_from(data):
+    from household.ics import ics_to_fields
+    f = ics_to_fields(data, TZ)
+    return make(**f)
+
+
+def test_title_edit_leaves_utc_dtstart_untouched():
+    from icalendar import Calendar
+
+    from household.ics import event_to_ics
+    e = _note_from(UTC_RECURRING)
+    e.title = "New"
+    out = event_to_ics(e, TZ, existing=UTC_RECURRING).replace(b"\r\n ", b"")
+    assert b"DTSTART:20261112T170000Z" in out and b"DTEND:20261112T180000Z" in out
+    assert b"EXDATE:20261119T170000Z" in out
+    assert b"RECURRENCE-ID:20261126T170000Z" in out
+    assert b"BEGIN:VTIMEZONE" not in out
+    master = next(v for v in Calendar.from_ical(out).walk("VEVENT") if "RECURRENCE-ID" not in v)
+    assert str(master["SUMMARY"]) == "New"
+
+
+def test_title_edit_keeps_unparseable_rrule():
+    from household.ics import event_to_ics
+    data = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\nBEGIN:VEVENT\r\nUID:u1\r\n"
+            b"DTSTART;VALUE=DATE:20260501\r\nRRULE:FREQ=BOGUS\r\nSUMMARY:x\r\n"
+            b"END:VEVENT\r\nEND:VCALENDAR\r\n")
+    e = _note_from(data)
+    e.title = "y"
+    out = event_to_ics(e, TZ, existing=data)  # must not raise
+    assert b"SUMMARY:y" in out
+
+
+def test_time_change_on_recurring_master_documented_behavior():
+    """Ruling R2-4: a note-side time change moves DTSTART but orphans EXDATE/RECURRENCE-ID."""
+    from household.ics import event_to_ics
+    e = _note_from(UTC_RECURRING)
+    e.start = datetime(2026, 11, 12, 11, 0)
+    e.end = datetime(2026, 11, 12, 12, 0)
+    out = event_to_ics(e, TZ, existing=UTC_RECURRING).replace(b"\r\n ", b"")
+    assert b"DTSTART;TZID=America/Los_Angeles:20261112T110000" in out
+    assert b"EXDATE:20261119T170000Z" in out
+    assert b"RECURRENCE-ID:20261126T170000Z" in out
+
+
+def test_vtimezone_covers_later_years():
+    from icalendar import Calendar
+
+    from household.ics import event_to_ics
+    e = make(start=datetime(2026, 11, 12, 10, 0), end=datetime(2026, 11, 12, 11, 0),
+             all_day=False, rrule="FREQ=WEEKLY")
+    cal = Calendar.from_ical(event_to_ics(e, TZ))
+    vtz = cal.walk("VTIMEZONE")[0]
+    # Transitions in force at July 2027 (local naive 2027-07-01 12:00): latest DTSTART before it.
+    best = max((c for c in vtz.subcomponents if c["DTSTART"].dt <= datetime(2027, 7, 1, 12, 0)),
+               key=lambda c: c["DTSTART"].dt)
+    assert best["TZOFFSETTO"].td.total_seconds() == -7 * 3600
+
+
+def test_dtend_replaces_duration_on_write():
+    from household.ics import event_to_ics
+    data = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//x//EN\r\nBEGIN:VEVENT\r\nUID:u1\r\n"
+            b"DTSTART:20260701T190000Z\r\nDURATION:PT1H\r\nSUMMARY:x\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    e = _note_from(data)
+    assert e.end == datetime(2026, 7, 1, 13, 0)
+    e.end = datetime(2026, 7, 1, 14, 0)
+    out = event_to_ics(e, TZ, existing=data)
+    assert b"DURATION" not in out and b"DTEND" in out
+    # unchanged end leaves DURATION alone
+    e2 = _note_from(data)
+    assert b"DURATION:PT1H" in event_to_ics(e2, TZ, existing=data)

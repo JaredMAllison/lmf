@@ -4,6 +4,12 @@ Notes are the truth, but a phone may have added alarms, attendees, exceptions an
 overrides the note does not model. So a note-side edit updates the existing master VEVENT
 in place (only the properties the note owns) and leaves everything else untouched.
 
+Known limitation (ruling R2-4): changing the time of a repeating event from the note side
+rewrites the master's DTSTART but does not move EXDATE or RECURRENCE-ID values that a phone
+added, so those one-off changes are orphaned. Make such changes on a phone or in the
+calendar app. A note edit that leaves the time and rule alone never touches DTSTART, DTEND
+or RRULE, so a master keeps its original UTC or foreign-TZID form.
+
 Text arriving via ics_to_fields is data: it is not validated here (the note layer quotes it
 safely). IcsError is raised only for unparseable data or a calendar with no master VEVENT."""
 from datetime import date, datetime, timedelta, timezone
@@ -61,6 +67,15 @@ def _when(prop, zone: ZoneInfo):
     return value
 
 
+def _resolved_end(master, start, zone: ZoneInfo):
+    """DTEND as local wall time, or start + DURATION, or None."""
+    if "DTEND" in master:
+        return _when(master["DTEND"], zone)
+    if "DURATION" in master:
+        return start + master["DURATION"].dt
+    return None
+
+
 _RRULE_ERR = "Error in recurrence rule: "
 
 
@@ -79,7 +94,7 @@ def ics_to_fields(data: bytes, tz: str) -> dict:
     if "DTSTART" not in master:
         raise IcsError("master VEVENT has no DTSTART")
     start = _when(master["DTSTART"], zone)
-    end = _when(master["DTEND"], zone) if "DTEND" in master else None
+    end = _resolved_end(master, start, zone)
     rrule = master.get("RRULE")
     rrule_text = rrule.to_ical().decode() if rrule is not None else _unparsed_rrule(master)
     return {
@@ -104,18 +119,19 @@ def _offset_text(delta: timedelta) -> str:
 
 
 def _vtimezone(tz: str, year: int) -> Timezone:
-    """Minimal VTIMEZONE from zoneinfo, covering `year` (icalendar 5.0.11 has no
-    Timezone.from_tzinfo). Each offset change becomes a one-off STANDARD or DAYLIGHT
-    component; a zone with no change that year gets a single STANDARD."""
+    """VTIMEZONE from zoneinfo (icalendar 5.0.11 has no Timezone.from_tzinfo). One-off
+    STANDARD/DAYLIGHT components for every offset change from year-1 through year+10, so a
+    repeating event resolves correctly well past its first year. A zone with no change in
+    that span gets a single STANDARD."""
     zone = ZoneInfo(tz)
     vtz = Timezone()
     vtz.add("TZID", tz)
-    day = datetime(year, 1, 1, tzinfo=timezone.utc)
-    prev = day.astimezone(zone)
+    first = datetime(year - 1, 1, 1, tzinfo=timezone.utc)
+    prev = first.astimezone(zone)
     changes = []
-    # Scan hourly across the year: transitions land on arbitrary hours, 8760 cheap lookups.
-    for h in range(1, 366 * 24 + 1):
-        cur = (day + timedelta(hours=h)).astimezone(zone)
+    # Hourly scan: transitions land on arbitrary hours; ~96k cheap lookups.
+    for h in range(1, 12 * 366 * 24 + 1):
+        cur = (first + timedelta(hours=h)).astimezone(zone)
         if cur.utcoffset() != prev.utcoffset():
             changes.append((prev, cur))
         prev = cur
@@ -155,25 +171,49 @@ def _set_when(comp, name: str, value, zone: ZoneInfo) -> None:
     _set(comp, name, value)
 
 
-def _apply(comp, event: Event, zone: ZoneInfo) -> None:
+def _norm_rrule(text: str) -> str:
+    try:
+        return vRecur.from_ical(text).to_ical().decode()
+    except Exception:
+        return text
+
+
+def _apply(comp, event: Event, zone: ZoneInfo) -> bool:
+    """Set the note-owned properties. DTSTART, DTEND and RRULE are written only when they
+    differ from what the existing component already says (compared as local wall time /
+    rule text, as ics_to_fields reads them), so a title-only edit leaves a UTC or
+    foreign-TZID master exactly as the phone wrote it. Returns True if a timed value was
+    written with the local TZID (the caller then needs a VTIMEZONE)."""
+    wrote_timed = False
     _set(comp, "SUMMARY", event.title)
-    _set_when(comp, "DTSTART", event.start, zone)
-    if event.end is None:
-        comp.pop("DTEND", None)
-    else:
-        _set_when(comp, "DTEND", event.end, zone)
+    existing_start = _when(comp["DTSTART"], zone) if "DTSTART" in comp else None
+    if existing_start != event.start or type(existing_start) is not type(event.start):
+        _set_when(comp, "DTSTART", event.start, zone)
+        wrote_timed |= isinstance(event.start, datetime)
+    existing_end = _resolved_end(comp, existing_start, zone) if existing_start is not None else None
+    if existing_end != event.end or type(existing_end) is not type(event.end):
+        comp.pop("DURATION", None)
+        if event.end is None:
+            comp.pop("DTEND", None)
+        else:
+            _set_when(comp, "DTEND", event.end, zone)
+            wrote_timed |= isinstance(event.end, datetime)
     for name, value in (("LOCATION", event.location), ("DESCRIPTION", event.description)):
         if value:
             _set(comp, name, value)
         else:
             comp.pop(name, None)
-    if event.rrule:
-        try:
-            _set(comp, "RRULE", vRecur.from_ical(event.rrule))
-        except Exception as e:
-            raise IcsError(f"invalid rrule {event.rrule!r}: {e}") from e
-    else:
-        comp.pop("RRULE", None)
+    existing_rrule = comp.get("RRULE")
+    existing_text = (existing_rrule.to_ical().decode() if existing_rrule is not None
+                     else _unparsed_rrule(comp))
+    if _norm_rrule(event.rrule) != _norm_rrule(existing_text):
+        if event.rrule:
+            try:
+                _set(comp, "RRULE", vRecur.from_ical(event.rrule))
+            except Exception as e:
+                raise IcsError(f"invalid rrule {event.rrule!r}: {e}") from e
+        else:
+            comp.pop("RRULE", None)
     _set(comp, "STATUS", "CANCELLED" if event.status == "cancelled" else "CONFIRMED")
     _set(comp, "LAST-MODIFIED", datetime.now(timezone.utc).replace(microsecond=0))
     try:
@@ -181,6 +221,7 @@ def _apply(comp, event: Event, zone: ZoneInfo) -> None:
     except (TypeError, ValueError):
         seq = 0
     _set(comp, "SEQUENCE", seq + 1)
+    return wrote_timed
 
 
 def event_to_ics(event: Event, tz: str, existing: bytes | None = None) -> bytes:
@@ -196,7 +237,7 @@ def event_to_ics(event: Event, tz: str, existing: bytes | None = None) -> bytes:
         comp.add("UID", event.uid)
         comp.add("DTSTAMP", datetime.now(timezone.utc).replace(microsecond=0))
         cal.add_component(comp)
-    _apply(comp, event, zone)
-    if isinstance(event.start, datetime) and not _has_vtimezone(cal, tz):
+    wrote_timed = _apply(comp, event, zone)
+    if wrote_timed and not _has_vtimezone(cal, tz):
         cal.subcomponents.insert(0, _vtimezone(tz, event.start.year))
     return cal.to_ical()

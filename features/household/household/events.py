@@ -3,7 +3,8 @@
 Frontmatter is always produced by yaml.safe_dump, so free text (which may come from a
 phone) is quoted safely and can never add a key or end the frontmatter. Rewriting an
 existing note replaces only the frontmatter; the body is carried over byte-for-byte.
-Naive datetimes are local time in Config.timezone."""
+Naive datetimes are local time in Config.timezone. An all-day `end` is exclusive, iCalendar
+style: a one-day event on Nov 20 has end 2026-11-21, or no end."""
 import os
 import re
 import tempfile
