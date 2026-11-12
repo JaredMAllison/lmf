@@ -5,10 +5,11 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
 from household.config import Config, ConfigError, load_config
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                has_transactions)
-from household.money import MoneyError, parse_amount
+from household.money import MoneyError, parse_amount, validate_text
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
 
@@ -58,6 +59,39 @@ def cmd_contribute(args) -> int:
     return 0
 
 
+def cmd_pay(args) -> int:
+    cfg: Config = load_config(args.vault)
+    bill = find_bill(load_bills(args.vault), args.bill)
+    if bill.status == "cancelled":
+        raise BillError(f"{bill.path.name} is cancelled")
+    if already_paid(bill) and not args.again:
+        raise BillError(f"{bill.title} is already paid for this cycle "
+                        f"(last_paid {bill.last_paid}); use --again to record another payment")
+    payer = args.payer or bill.paid_from
+    if payer == "shared":
+        source = cfg.shared_account
+    elif payer in cfg.members:
+        source = f"equity:members:{payer}"
+    else:
+        raise ConfigError(f"unknown payer {payer!r}; use shared or one of: {', '.join(cfg.members)}")
+    amount = parse_amount(args.amount) if args.amount else bill.amount
+    when = parse_date(args.date) if args.date else date.today()
+    description = validate_text(bill.title, "title")
+    append_transactions(journal_path(args.vault), [Transaction(
+        when, description,
+        [Posting(f"expenses:house:{bill.category}", amount), Posting(source)],
+        comment=f"bill:{bill.path.stem}")])
+    try:
+        mark_paid(bill, when)
+    except OSError as e:
+        print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
+              f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
+              file=sys.stderr)
+        return 1
+    print(f"paid {bill.title}: {amount} from {payer}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -75,6 +109,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--amount", required=True)
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.set_defaults(func=cmd_contribute)
+    p = sub.add_parser("pay", help="record a bill payment and advance the bill")
+    p.add_argument("bill", help="bill title or file name")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--amount", help="default: the bill's amount")
+    p.add_argument("--from", dest="payer", help="shared or a member (default: the bill's paid_from)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--again", action="store_true", help="record even if already paid this cycle")
+    p.set_defaults(func=cmd_pay)
     return parser
 
 
@@ -82,7 +124,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, JournalError, MoneyError) as e:
+    except (BillError, ConfigError, JournalError, MoneyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
