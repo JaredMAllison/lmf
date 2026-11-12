@@ -7,6 +7,8 @@ Someone asks "what will the house spend", "what's coming over the next few month
 Nothing is required. Optionally: how many months ahead (default 3).
 
 ## Command
+Run it as described in `SETUP.md` ("Running the CLI"); `<vault>` is this vault's folder.
+
 `python -m household forecast --vault <vault> [--months <n>] [--date <date>]`
 
 It covers expenses only, for the current month plus the following months, from the queued bills. It writes nothing.

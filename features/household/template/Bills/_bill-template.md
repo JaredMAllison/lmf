@@ -1,7 +1,7 @@
 ---
 type: bill
 title: Example bill          # becomes the ledger description; see rules below
-status: queued               # queued | cancelled
+status: queued               # queued | done | cancelled (anything else is an error)
 payee: Example Utility
 amount: 100.00
 category: utilities          # must be one of the categories in household.yaml
@@ -19,4 +19,6 @@ Notes about this bill go here.
 The title is written into the ledger as the transaction description, and the transaction
 carries a comment `bill:<this file's name without .md>`. Because hledger parses those
 characters specially, a title must not contain `;`, `=`, `|`, or any control character
-(including newlines). The CLI rejects such titles before writing anything.
+(including newlines), and must not start with a date, `*`, `!` or `(` (hledger reads those
+as a date, a status mark or a code). `Reconciled with bank` is reserved for reconciliation
+entries. The CLI rejects such titles before writing anything.

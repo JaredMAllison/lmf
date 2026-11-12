@@ -8,10 +8,10 @@ A member says they paid a bill or put money in; a bank balance is read; a new bi
 
 ## Steps
 1. Once, at the start: record the opening balance with `open`.
-2. Add a bill: write a note in `Bills/` from `_bill-template.md`. Titles must not contain `;`, `=`, `|` or control characters.
+2. Add a bill: write a note in `Bills/` from `_bill-template.md`. Titles must not contain `;`, `=`, `|` or control characters, must not start with a date, `*`, `!` or `(`, and must not be `Reconciled with bank`.
 3. Record money a member put in with `contribute`.
-4. Record a bill payment with `pay`; the bill's due date advances. A payment a cycle ahead of the due date, or for a `done` bill, is refused unless `--again` is given. A `cancelled` bill is an error.
-5. Compare the bank's balance with the ledger using `reconcile`. A mismatch is appended to `Ledger/mismatches.md`, never corrected in the journal; a later match resolves open mismatches.
+4. Record a bill payment with `pay`; the bill's due date advances. A payment a cycle ahead of the due date, one within 3 days (weekly bills) or 7 days (all others) of the last payment, or one for a `done` bill, is refused unless `--again` is given. `--again` records an extra charge: it updates `last_paid` but does not advance the due date. A `cancelled` bill is an error. A shared-account payment dated before the last reconciliation is refused by the ledger check; report it to the operator and do not change the journal.
+5. Compare the bank's balance with the ledger using `reconcile`. A mismatch is appended to `Ledger/mismatches.md`, never corrected in the journal; a later match resolves the open mismatches dated on or before it.
 6. Run `bulletin` for the house summary (add `--posted` when it is actually sent) and `forecast` for the expected spending ahead.
 7. Adding a member or a category: edit `household.yaml` AND add the matching `account` line to `Ledger/house.journal` (`account equity:members:<member>` or `account expenses:house:<category>`). The journal is checked strictly, so a missing line makes writes fail.
 
@@ -23,7 +23,7 @@ A member says they paid a bill or put money in; a bank balance is read; a new bi
 - `household.yaml`
 
 ## Command
-All commands are `python -m household <command> --vault <path>`:
+All commands are `python -m household <command> --vault <path>`, run as described in `SETUP.md` ("Running the CLI"):
 
 | Command | Skill | Does |
 |---|---|---|

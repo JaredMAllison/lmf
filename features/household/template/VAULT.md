@@ -18,7 +18,7 @@ In this role you:
 
 ## Content rules
 
-- **No debts.** There are no shares, no amounts owed, no fair-share rule. A member paying a house bill is recorded as given.
+- **Recorded as given.** There are no shares and no fair-share rule. A member paying a house bill is recorded as given.
 - **Report what was covered, never what is missing.** Never write a per-member "behind", "owes" or "hasn't contributed" line.
 - **Nothing is deleted.** Paid bills advance; ended bills get `status: cancelled`.
 - **Mismatches are flagged, never silently corrected.** Bank disagreements go to `Ledger/mismatches.md`.

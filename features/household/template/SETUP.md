@@ -2,8 +2,18 @@
 
 1. Install hledger (`apt install hledger`) and Python 3.12 with PyYAML (`pip install pyyaml pytest`).
 2. Clone the vault repository.
-3. Set `seat_holder` in `household.yaml` to the member who now holds the Household Administrator seat.
-4. In the household feature directory, run `python3 -m pytest` to confirm the tooling works.
+3. Clone the LMF repository; the `household` CLI lives in `<lmf>/features/household`. It is not installed as a package.
+4. Set `seat_holder` in `household.yaml` to the member who now holds the Household Administrator seat.
+5. In `<lmf>/features/household`, run `python3 -m pytest` to confirm the tooling works.
+
+## Running the CLI
+
+The skills write commands as `python -m household <command> --vault <vault> ...`. Run them either way:
+
+- from the feature directory: `cd <lmf>/features/household && python3 -m household <command> --vault <vault> ...`
+- from anywhere: `PYTHONPATH=<lmf>/features/household python3 -m household <command> --vault <vault> ...`
+
+`<lmf>` is where the LMF repository was cloned and `<vault>` is this vault's folder. A negative balance is written with `=`, as in `--balance=-$5`, so it is not read as an option.
 
 ## Adding a member or a category
 
