@@ -190,7 +190,7 @@ def _norm_rrule(text: str) -> str:
         return text
 
 
-def _apply(comp, event: Event, zone: ZoneInfo) -> bool:
+def _apply(comp, event: Event, zone: ZoneInfo, min_seq: int = 0) -> bool:
     """Set the note-owned properties. DTSTART, DTEND and RRULE are written only when they
     differ from what the existing component already says (compared as local wall time /
     rule text, as ics_to_fields reads them), so a title-only edit leaves a UTC or
@@ -232,11 +232,14 @@ def _apply(comp, event: Event, zone: ZoneInfo) -> bool:
         seq = int(comp.get("SEQUENCE", 0))
     except (TypeError, ValueError):
         seq = 0
-    _set(comp, "SEQUENCE", seq + 1)
+    _set(comp, "SEQUENCE", max(seq, min_seq) + 1)
     return wrote_timed
 
 
-def event_to_ics(event: Event, tz: str, existing: bytes | None = None) -> bytes:
+def event_to_ics(event: Event, tz: str, existing: bytes | None = None,
+                 min_seq: int = 0) -> bytes:
+    """min_seq: the highest SEQUENCE this tool has written for the event, so the rewrite is
+    always strictly newer than both the file and our last write (vdirsyncer can then see it)."""
     zone = _zone(tz)
     if existing is not None:
         cal = _parse(existing)
@@ -249,7 +252,7 @@ def event_to_ics(event: Event, tz: str, existing: bytes | None = None) -> bytes:
         comp.add("UID", event.uid)
         comp.add("DTSTAMP", datetime.now(timezone.utc).replace(microsecond=0))
         cal.add_component(comp)
-    wrote_timed = _apply(comp, event, zone)
+    wrote_timed = _apply(comp, event, zone, min_seq)
     if wrote_timed and not _has_vtimezone(cal, tz):
         cal.subcomponents.insert(0, _vtimezone(tz, event.start.year))
     return cal.to_ical()

@@ -18,7 +18,8 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
 from household.calsync import (CalSyncError, MassVanishError, SyncReport,
-                               check_local_integrity, save_state)
+                               check_local_integrity, clear_pulled, load_state,
+                               record_pulled, save_seq_floor, save_state)
 from household.calsync import reconcile as calendar_reconcile
 from household.calsync import resolve as calendar_resolve
 from household.vdir import VdirError, run_vdirsyncer
@@ -217,7 +218,7 @@ def vdir_sync(config: Path, *, discover: bool = False) -> None:
         raise vdir_failure(e, config) from e
 
 
-def print_report(r: SyncReport) -> None:
+def print_report(r: SyncReport, pushed: bool = False) -> None:
     lines = [("created note", r.notes_created), ("updated note", r.notes_updated),
              ("wrote calendar copy", r.ics_written), ("cancelled", r.cancelled),
              ("recreated note", r.notes_recreated)]
@@ -230,40 +231,55 @@ def print_report(r: SyncReport) -> None:
     for w in r.warnings:
         print(f"warning: {w}")
     if not any(items for _, items in lines) and not r.conflicts and not r.warnings:
-        print("calendar already in sync")
+        print("calendar synced" if pushed else "calendar already in sync")
+
+
+def ics_names(vault: Path) -> set[str]:
+    folder = vault / "Events" / ".ics"
+    return {p.name for p in folder.glob("*.ics") if not p.name.startswith(".")}
 
 
 def cmd_calendar_sync(args) -> int:
     vault = Path(args.vault)
     tz, config = calendar_config(args.vault)
     network = not args.no_network
+    # A recorded .ics missing locally is a lost file, not a calendar deletion: vdirsyncer
+    # would push it, and a reconcile would cancel the note. Checked in every mode, ignoring
+    # --force. Only files vdirsyncer itself removed (the marker) are exempt.
+    missing = check_local_integrity(vault)
+    if missing:
+        shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        raise CalSyncError(
+            f"{len(missing)} calendar file(s) recorded as synced are missing from "
+            f"Events/.ics ({shown}); stopping before anything is changed or pushed. "
+            "Restore Events/.ics (e.g. git checkout) and re-run. --force does not override this.")
+    before = load_state(vault)
     if network:
-        # vdirsyncer would push a local deletion to the calendar, so check first. Ignores --force.
-        missing = check_local_integrity(vault)
-        if missing:
-            shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
-            raise CalSyncError(
-                f"{len(missing)} calendar file(s) recorded as synced are missing from "
-                f"Events/.ics ({shown}); not running vdirsyncer, so nothing reaches the "
-                "calendar. Restore Events/.ics (e.g. git checkout) and re-run. --force does "
-                "not override this.")
+        names_before = ics_names(vault)
         vdir_sync(config, discover=True)   # a failure here has touched nothing
+        pulled = names_before - ics_names(vault)
+    else:
+        pulled = set()
     try:
         report = calendar_reconcile(vault, tz, force=args.force, save=not network)
     except MassVanishError as e:
-        raise CalSyncError(f"{e}. Re-run with --force only if those deletions are real "
-                            "(vdirsyncer has already pulled them into Events/.ics, so use "
-                            "`calendar sync --no-network --force`, then `calendar sync`).") from e
-    print_report(report)
+        if pulled:
+            record_pulled(vault, pulled)   # lets a --force re-run past the integrity check
+        raise CalSyncError(f"{e}. Re-run `calendar sync --force` only if those deletions "
+                           "are real.") from e
     if network:
         try:
             vdir_sync(config)
         except VdirError as e:
+            print_report(report, False)
+            save_seq_floor(vault, report.state)
             print(f"error: {e}\nlocal notes are updated; the calendar push failed; the next sync "
                   "will retry, and any edits made on phones meanwhile will be flagged as "
                   "conflicts, not overwritten.", file=sys.stderr)
             return 1
         save_state(vault, report.state)    # the state advances only once the push succeeded
+    clear_pulled(vault)
+    print_report(report, network and report.state != before)
     return 0
 
 

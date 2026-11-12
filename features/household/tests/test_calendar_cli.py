@@ -138,25 +138,6 @@ def test_missing_vdirsyncer_config_key_is_config_error(vault, capsys):
     assert "vdirsyncer_config" in capsys.readouterr().err
 
 
-def test_mass_vanish_guard_message_names_force(vdir_pair, capsys):
-    v = str(vdir_pair.vault)
-    for i in range(5):
-        add(vdir_pair.vault, title=f"Event {i}", start=f"2031-07-0{i + 1}")
-    assert main(["calendar", "sync", "--vault", v]) == 0
-    for f in remote_ics(vdir_pair.remote)[:4]:
-        f.unlink()
-    capsys.readouterr()
-    assert main(["calendar", "sync", "--vault", v]) == 1
-    err = capsys.readouterr().err
-    assert "--force" in err and "only if" in err
-    # vdirsyncer already pulled the deletions into Events/.ics, so a networked re-run is
-    # stopped by the local-integrity check; the forced path is reconcile-only.
-    assert main(["calendar", "sync", "--force", "--vault", v]) == 1
-    assert main(["calendar", "sync", "--no-network", "--force", "--vault", v]) == 0
-    cancelled = [t for t in note_texts(vdir_pair.vault).values() if "status: cancelled" in t]
-    assert len(cancelled) == 4
-
-
 def note_texts(vault):
     return {p.name: p.read_text() for p in (vault / "Events").glob("*.md")
             if not p.name.startswith("_")}
@@ -248,6 +229,82 @@ def test_retry_after_push_failure_converges(vdir_pair):
     assert "sync_conflict: true" not in note.read_text()
     assert "SUMMARY:Note edit" in remote_ics(vdir_pair.remote)[0].read_text()
     assert main(["calendar", "sync", "--vault", str(vdir_pair.vault)]) == 0   # stays quiet
+    assert "sync_conflict: true" not in note.read_text()
+
+
+def cancelled_count(vault):
+    return sum("status: cancelled" in t for t in note_texts(vault).values())
+
+
+def test_mass_remote_deletion_then_force_converges(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    for i in range(8):
+        add(vdir_pair.vault, title=f"Event {i}", start=f"2031-07-0{i + 1}")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    for f in remote_ics(vdir_pair.remote)[:5]:
+        f.unlink()
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 1
+    err = capsys.readouterr().err
+    assert "calendar sync --force" in err and "only if" in err
+    marker = vdir_pair.vault / "Events" / ".pulled-deletions.json"
+    assert marker.is_file() and cancelled_count(vdir_pair.vault) == 0
+    assert main(["calendar", "sync", "--force", "--vault", v]) == 0
+    assert cancelled_count(vdir_pair.vault) == 5 and not marker.exists()
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "already in sync" in capsys.readouterr().out
+    assert cancelled_count(vdir_pair.vault) == 5
+    # the 3 survivors are untouched; the 5 cancelled copies are the only other uploads
+    texts = [f.read_text() for f in remote_ics(vdir_pair.remote)]
+    assert sum("STATUS:CANCELLED" in t for t in texts) == len(texts) - 3
+    assert len(texts) <= 8
+
+
+def test_no_network_local_loss_refused(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    for i in range(4):
+        add(vdir_pair.vault, title=f"Event {i}", start=f"2031-07-0{i + 1}")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    local_ics(vdir_pair.vault)[0].unlink()
+    notes_before, ics_before = note_texts(vdir_pair.vault), snapshot(vdir_pair.vault)
+    for extra in ([], ["--force"]):
+        assert main(["calendar", "sync", "--no-network", *extra, "--vault", v]) == 1
+        assert note_texts(vdir_pair.vault) == notes_before
+        assert snapshot(vdir_pair.vault) == ics_before
+        assert len(local_ics(vdir_pair.vault)) == 3
+    assert len(remote_ics(vdir_pair.remote)) == 4
+
+
+def test_marker_does_not_exempt_other_local_losses(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    for i in range(8):
+        add(vdir_pair.vault, title=f"Event {i}", start=f"2031-07-0{i + 1}")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    for f in remote_ics(vdir_pair.remote)[:5]:
+        f.unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 1      # writes the marker
+    lost = local_ics(vdir_pair.vault)[0]                       # a DIFFERENT, surviving file
+    lost.unlink()
+    notes_before = note_texts(vdir_pair.vault)
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--force", "--vault", v]) == 1
+    assert "1 calendar file(s)" in capsys.readouterr().err
+    assert note_texts(vdir_pair.vault) == notes_before
+    assert len(remote_ics(vdir_pair.remote)) == 3
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")
+def test_resolve_keep_note_after_push_failure_reaches_remote(vdir_pair):
+    v = str(vdir_pair.vault)
+    note = fail_a_push(vdir_pair)
+    f = remote_ics(vdir_pair.remote)[0]
+    f.write_text(f.read_text().replace("SUMMARY:Block party", "SUMMARY:Phone edit"))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "sync_conflict: true" in note.read_text()
+    assert main(["calendar", "resolve", "Note edit", "--keep", "note", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "SUMMARY:Note edit" in remote_ics(vdir_pair.remote)[0].read_text()
     assert "sync_conflict: true" not in note.read_text()
 
 

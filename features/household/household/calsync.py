@@ -17,7 +17,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -162,6 +162,64 @@ def _save_state(vault: Path, state: dict) -> None:
                   (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
+def seq_of(data: bytes) -> int:
+    """SEQUENCE of the first VEVENT-ish line in raw .ics bytes (0 if absent)."""
+    text = data.replace(b"\r\n ", b"").replace(b"\n ", b"").decode("utf-8", "replace")
+    m = re.search(r"^SEQUENCE:\s*(\d+)", text, re.M)
+    return int(m.group(1)) if m else 0
+
+
+PULLED_NAME = ".pulled-deletions.json"
+
+
+def load_pulled(vault: Path) -> dict[str, dict]:
+    """Marker of .ics files vdirsyncer deleted locally on the calendar's behalf, by name.
+    Unreadable or malformed means empty (fail closed: nothing gets exempted)."""
+    p = Path(vault) / "Events" / PULLED_NAME
+    try:
+        items = json.loads(p.read_text(encoding="utf-8"))["pulled"]
+        return {i["name"]: i for i in items if isinstance(i.get("name"), str)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def record_pulled(vault: Path, names: set[str]) -> None:
+    vault = Path(vault)
+    state = _load_state(vault)
+    by_name = {(e.get("ics") or uid_safe(u) + ".ics"): u for u, e in state.items()}
+    pulled = load_pulled(vault)
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for n in sorted(names):
+        pulled.setdefault(n, {"name": n, "uid": by_name.get(n), "at": now})
+    _atomic_write(vault / "Events" / PULLED_NAME,
+                  (json.dumps({"pulled": list(pulled.values())}, indent=2) + "\n").encode("utf-8"))
+
+
+def clear_pulled(vault: Path) -> None:
+    try:
+        (Path(vault) / "Events" / PULLED_NAME).unlink()
+    except FileNotFoundError:
+        pass
+
+
+def save_seq_floor(vault: Path, new_state: dict) -> None:
+    """After a failed push: keep the old state but remember the SEQUENCEs already written to
+    Events/.ics, so a later rewrite is still strictly newer than anything we put there."""
+    vault = Path(vault)
+    state = _load_state(vault)
+    changed = False
+    for uid, e in new_state.items():
+        if uid in state and _old_seq(e) > _old_seq(state[uid]):
+            state[uid] = {**state[uid], "seq": _old_seq(e)}
+            changed = True
+    if changed:
+        _save_state(vault, state)
+
+
+def load_state(vault: Path) -> dict:
+    return _load_state(Path(vault))
+
+
 def save_state(vault: Path, state: dict) -> None:
     _save_state(Path(vault), state)
 
@@ -170,19 +228,21 @@ def check_local_integrity(vault: Path) -> list[str]:
     """Names of recorded .ics files that are missing from Events/.ics.
 
     vdirsyncer treats a local deletion as a real one and pushes it to the calendar, so this
-    runs before it. A cancelled note's calendar copy may legitimately be gone.
+    runs before it, and in every sync mode. Only names in the pulled-deletions marker (files
+    vdirsyncer itself removed on the calendar's behalf) are exempt. A cancelled note's calendar copy may legitimately be gone.
     """
     vault = Path(vault)
     state = _load_state(vault)
     notes, _ = load_notes_tolerant(vault)
     cancelled = {e.uid for e in notes if e.status == "cancelled"}
+    pulled = load_pulled(vault)
     folder = vault / "Events" / ".ics"
     missing = []
     for uid, e in sorted(state.items()):
         if e["ics_hash"] is None or uid in cancelled:
             continue
         name = e.get("ics") or uid_safe(uid) + ".ics"
-        if not (folder / name).is_file():
+        if not (folder / name).is_file() and name not in pulled:
             missing.append(name)
     return missing
 
@@ -236,8 +296,9 @@ def _load_ics(vault: Path, tz: str, known: int = 0):
     return found, errors
 
 
-def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None) -> tuple[bytes, Path]:
-    data = event_to_ics(event, tz, found.data if found else None)
+def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None,
+               min_seq: int = 0) -> tuple[bytes, Path]:
+    data = event_to_ics(event, tz, found.data if found else None, min_seq)
     if found:
         _atomic_write(found.path, data)
         return data, found.path
@@ -252,6 +313,11 @@ def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None) -> tuple[
     return data, path
 
 
+def _old_seq(old: dict | None) -> int:
+    seq = (old or {}).get("seq", 0)
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+
+
 def _rel(vault: Path, path: Path) -> str:
     return path.relative_to(vault).as_posix()
 
@@ -259,7 +325,7 @@ def _rel(vault: Path, path: Path) -> str:
 def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes,
            ics_path: Path) -> dict:
     return {"note": _rel(vault, note_path), "note_hash": note_hash(fields),
-            "ics_hash": sha(ics_bytes), "ics": ics_path.name}
+            "ics_hash": sha(ics_bytes), "ics": ics_path.name, "seq": seq_of(ics_bytes)}
 
 
 # ---------- reconcile ----------
@@ -325,6 +391,10 @@ def reconcile(vault: Path, tz: str, *, force: bool = False, save: bool = True) -
             report.warnings.append(f"skipped {uid}: {e}")
             entry = old
         if entry is not None:
+            # SEQUENCE only ever rises: a calendar copy that overwrote ours with a lower
+            # value must not lower the floor for our next rewrite.
+            if old is not None and "seq" in entry:
+                entry = {**entry, "seq": max(entry["seq"], _old_seq(old))}
             new_state[uid] = entry
 
     report.state = new_state
@@ -362,7 +432,7 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
             n = _parse(write_event(vault, replace(n, status="cancelled")))
             nf = note_fields(n)
             report.cancelled.append(n.title)
-        data, ipath = _write_ics(vault, n, tz, None)
+        data, ipath = _write_ics(vault, n, tz, None, _old_seq(old))
         report.ics_written.append(n.title)
         return _entry(vault, n.path, nf, data, ipath)
 
@@ -385,7 +455,7 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         report.conflicts.append(n.title)
         return old
     if note_changed:
-        data, ipath = _write_ics(vault, n, tz, i)
+        data, ipath = _write_ics(vault, n, tz, i, _old_seq(old))
         report.ics_written.append(n.title)
         return _entry(vault, n.path, nf, data, ipath)
     if ics_changed and nf != if_:
@@ -420,11 +490,13 @@ def resolve(vault: Path, query: str, keep: Literal["note", "calendar"], tz: str)
     state = _load_state(vault)
     if keep == "note":
         note = _parse(write_event(vault, replace(n, sync_conflict=False)))
-        data, ipath = _write_ics(vault, note, tz, i)
+        data, ipath = _write_ics(vault, note, tz, i, _old_seq(state.get(n.uid)))
     else:
         if i is None:
             raise CalSyncError(f"no calendar copy of {n.title!r} to keep")
         note = _parse(write_event(vault, _event_from(i.fields, n.path)))
         data, ipath = i.data, i.path
+    old_entry = state.get(n.uid)
     state[n.uid] = _entry(vault, note.path, note_fields(note), data, ipath)
+    state[n.uid]["seq"] = max(state[n.uid]["seq"], _old_seq(old_entry))
     _save_state(vault, state)
