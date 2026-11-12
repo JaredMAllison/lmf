@@ -2,12 +2,14 @@
 import argparse
 import shutil
 import sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
 from household.bulletin import BulletinError, record_posted, render_bulletin
 from household.config import Config, ConfigError, load_config
+from household.events import (Event, EventError, check_span, new_uid,
+                              parse_when, write_event)
 from household.forecast import expense_forecast
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                format_amount, has_transactions)
@@ -124,6 +126,27 @@ def cmd_forecast(args) -> int:
     return 0
 
 
+def cmd_event_add(args) -> int:
+    title = validate_text(args.title, "title")
+    start = parse_when(args.start, "--start", "event")
+    end = parse_when(args.end, "--end", "event") if args.end else None
+    check_span(start, end, "event")
+    for name, text in (("location", args.location), ("description", args.description),
+                       ("rrule", args.rrule)):
+        if text and name != "description" and any(c in text for c in "\r\n\0"):
+            raise MoneyError(f"{name} must be a single line")
+    rrule = (args.rrule or "").strip()
+    if rrule.upper().startswith("RRULE:"):
+        rrule = rrule[6:]
+    event = Event(path=None, uid=new_uid(), title=title, start=start, end=end,
+                  all_day=not isinstance(start, datetime), location=(args.location or "").strip(),
+                  description=(args.description or "").strip(), rrule=rrule,
+                  status="confirmed", sync_conflict=False)
+    path = write_event(Path(args.vault), event)
+    print(f"created {path}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -169,6 +192,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--months", type=int, default=3, help="months ahead (default 3)")
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.set_defaults(func=cmd_forecast)
+    p = sub.add_parser("event", help="event notes (the calendar's source of truth)")
+    esub = p.add_subparsers(dest="event_command", required=True)
+    e = esub.add_parser("add", help="create an event note")
+    e.add_argument("--vault", default=".")
+    e.add_argument("--title", required=True)
+    e.add_argument("--start", required=True, help="YYYY-MM-DD (all day) or 'YYYY-MM-DD HH:MM'")
+    e.add_argument("--end", help="same form as --start")
+    e.add_argument("--location")
+    e.add_argument("--description")
+    e.add_argument("--rrule", help="RFC 5545 recurrence rule, e.g. FREQ=WEEKLY;BYDAY=MO")
+    e.set_defaults(func=cmd_event_add)
     return parser
 
 
@@ -176,7 +210,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (BillError, BulletinError, ConfigError, JournalError, MoneyError) as e:
+    except (BillError, BulletinError, ConfigError, EventError, JournalError, MoneyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 
