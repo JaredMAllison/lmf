@@ -13,6 +13,7 @@ or RRULE, so a master keeps its original UTC or foreign-TZID form.
 Text arriving via ics_to_fields is data: it is not validated here (the note layer quotes it
 safely). IcsError is raised only for unparseable data or a calendar with no master VEVENT."""
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from icalendar import Calendar, Event as VEvent, Timezone, TimezoneDaylight, TimezoneStandard
@@ -118,7 +119,18 @@ def _offset_text(delta: timedelta) -> str:
     return f"{sign}{secs // 3600:02d}{secs % 3600 // 60:02d}"
 
 
+@lru_cache(maxsize=32)
+def _vtimezone_bytes(tz: str, year: int) -> bytes:
+    """Serialized VTIMEZONE, cached per (tz, year): the scan is ~96k zoneinfo lookups.
+    Cached as bytes (immutable) so callers get a fresh component and cannot mutate it."""
+    return _build_vtimezone(tz, year).to_ical()
+
+
 def _vtimezone(tz: str, year: int) -> Timezone:
+    return Timezone.from_ical(_vtimezone_bytes(tz, year))
+
+
+def _build_vtimezone(tz: str, year: int) -> Timezone:
     """VTIMEZONE from zoneinfo (icalendar 5.0.11 has no Timezone.from_tzinfo). One-off
     STANDARD/DAYLIGHT components for every offset change from year-1 through year+10, so a
     repeating event resolves correctly well past its first year. A zone with no change in
