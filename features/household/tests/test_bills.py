@@ -215,3 +215,69 @@ def test_load_bills_skips_dotfiles(vault):
     p = write_bill(vault)
     (vault / "Bills" / ".bill-abc.md").write_text(p.read_text())
     assert [b.path.name for b in load_bills(vault)] == ["electric.md"]
+
+
+# --- final-review fix wave -------------------------------------------------
+
+@requires_hledger
+def test_late_double_tap_refused(vault):
+    # Critical #1: a late payment advances goal_date; the same-day second tap used to pass R5.
+    p = write_bill(vault, due_day=1, goal="2026-12-01")
+    j = vault / "Ledger" / "house.journal"
+    assert run_cli("pay", "electric", "--date", "2026-12-03", "--vault", str(vault)).returncode == 0
+    assert "goal_date: 2027-01-01\n" in p.read_text()
+    r = run_cli("pay", "electric", "--date", "2026-12-03", "--vault", str(vault))
+    assert r.returncode != 0 and "already paid" in r.stderr
+    assert balance(j, "expenses:house:utilities") == Decimal("120.50")
+    assert "goal_date: 2027-01-01\n" in p.read_text()
+
+
+@requires_hledger
+def test_again_records_extra_charge_without_advancing(vault):
+    # R10: --again is an extra charge, not a new cycle.
+    p = write_bill(vault, due_day=1, goal="2026-12-01")
+    j = vault / "Ledger" / "house.journal"
+    assert run_cli("pay", "electric", "--date", "2026-12-03", "--vault", str(vault)).returncode == 0
+    r = run_cli("pay", "electric", "--date", "2026-12-04", "--again", "--vault", str(vault))
+    assert r.returncode == 0, r.stderr
+    text = p.read_text()
+    assert "goal_date: 2027-01-01\n" in text and "last_paid: 2026-12-04\n" in text
+    assert balance(j, "expenses:house:utilities") == Decimal("241.00")
+
+
+@pytest.mark.parametrize("recurrence,due_day,goal,gap,refused", [
+    ("weekly", None, date(2026, 12, 1), 2, True),
+    ("weekly", None, date(2026, 12, 1), 3, False),
+    ("biweekly", None, date(2026, 12, 1), 6, True),
+    ("biweekly", None, date(2026, 12, 1), 7, False),
+    ("quarterly", 1, date(2027, 3, 1), 6, True),
+    ("yearly", 1, date(2027, 12, 1), 7, False),
+])
+def test_already_paid_guard_window(recurrence, due_day, goal, gap, refused):
+    from datetime import timedelta
+    from household.bills import already_paid
+    b = mk(recurrence, due_day, goal)
+    b.last_paid = date(2026, 12, 3)
+    assert already_paid(b, b.last_paid + timedelta(days=gap)) is refused
+
+
+@pytest.mark.parametrize("status", ["Queued", "paused", "DONE"])
+def test_unknown_status_refused_naming_file(vault, status):
+    p = write_bill(vault)
+    p.write_text(p.read_text().replace("status: queued", f"status: {status}"))
+    with pytest.raises(BillError, match="electric.md"):
+        load_bills(vault)
+
+
+@pytest.mark.parametrize("status", ["queued", "done", "cancelled"])
+def test_known_status_accepted(vault, status):
+    p = write_bill(vault)
+    p.write_text(p.read_text().replace("status: queued", f"status: {status}"))
+    assert load_bills(vault)[0].status == status
+
+
+@pytest.mark.parametrize("title", ["Reconciled with bank", "reconciled WITH bank"])
+def test_bill_title_cannot_be_reconcile_marker(vault, title):
+    write_bill(vault, title=title)
+    with pytest.raises(BillError, match="electric.md"):
+        load_bills(vault)

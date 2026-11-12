@@ -68,7 +68,7 @@ def cmd_pay(args) -> int:
     if bill.status == "cancelled":
         raise BillError(f"{bill.path.name} is cancelled")
     when = parse_date(args.date) if args.date else date.today()
-    if already_paid(bill, when) and not args.again:
+    if not args.again and already_paid(bill, when):
         raise BillError(f"{bill.title} is already paid for this cycle "
                         f"(last_paid {bill.last_paid}); use --again to record another payment")
     payer = args.payer or bill.paid_from
@@ -85,7 +85,7 @@ def cmd_pay(args) -> int:
         [Posting(f"expenses:house:{bill.category}", amount), Posting(source)],
         comment=f"bill:{bill.path.stem}")])
     try:
-        mark_paid(bill, when)
+        mark_paid(bill, when, advance=not args.again)
     except (OSError, ValueError) as e:
         print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
               f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
@@ -147,7 +147,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--amount", help="default: the bill's amount")
     p.add_argument("--from", dest="payer", help="shared or a member (default: the bill's paid_from)")
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
-    p.add_argument("--again", action="store_true", help="record even if already paid this cycle")
+    p.add_argument("--again", action="store_true",
+                   help="record an extra charge: allowed even if already paid this cycle, "
+                        "and does not advance the due date")
     p.set_defaults(func=cmd_pay)
     p = sub.add_parser("reconcile", help="compare the bank's stated balance with the ledger")
     p.add_argument("--vault", default=".")

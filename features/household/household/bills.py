@@ -15,10 +15,15 @@ import yaml
 
 from household.config import load_config
 from household.money import MoneyError, parse_amount, validate_text
+from household.reconcile import DESCRIPTION as RECONCILE_DESCRIPTION
 
 RECURRENCES = ("once", "weekly", "biweekly", "monthly", "quarterly", "yearly")
 MONTHLY_STEP = {"monthly": 1, "quarterly": 3, "yearly": 12}
 REQUIRED = ("title", "payee", "amount", "category", "recurrence", "goal_date", "paid_from")
+STATUSES = ("queued", "done", "cancelled")
+# Minimum days between two payments of one bill before the second counts as a double-tap
+# (controller ruling R9). Shorter than any cycle, longer than a same-week retry.
+GUARD_DAYS = {"weekly": 3, "biweekly": 7, "monthly": 7, "quarterly": 7, "yearly": 7}
 
 
 class BillError(Exception):
@@ -92,10 +97,17 @@ def load_bill(path: Path, members: list[str], categories: list[str]) -> Bill:
         amount = parse_amount(str(data["amount"]))
     except MoneyError as e:
         raise BillError(f"{path}: {e}") from e
+    if title.casefold() == RECONCILE_DESCRIPTION.casefold():
+        # The reconcile marker is found by description; a bill must not impersonate it.
+        raise BillError(f"{path}: title {title!r} is reserved for reconciliation entries")
+    status = str(data.get("status") or "queued")
+    if status not in STATUSES:
+        # An unknown status would silently hide the bill from the bulletin and forecast.
+        raise BillError(f"{path}: unknown status {status!r}; use one of: {', '.join(STATUSES)}")
     goal = _as_date(data["goal_date"], "goal_date", path)
     return Bill(path=path, title=title, payee=payee, amount=amount, category=category,
                 recurrence=recurrence, due_day=due_day, goal_date=goal, paid_from=paid_from,
-                status=str(data.get("status") or "queued"),
+                status=status,
                 last_paid=_as_date(data.get("last_paid"), "last_paid", path))
 
 
@@ -137,17 +149,21 @@ def previous_due(bill: Bill) -> date | None:
 
 
 def already_paid(bill: Bill, paid_on: date) -> bool:
-    """True if paying on paid_on would be a duplicate (controller ruling R5).
+    """True if paying on paid_on would be a duplicate (controller rulings R5 and R9).
 
-    A once bill with any last_paid is paid. Otherwise a payment dated on or before the
-    previous due date pays a cycle whose predecessor has not come due yet, i.e. a cycle
-    ahead. A double-tap always lands there, because the first payment advanced goal_date.
-    Paying late, or on cadence for the next cycle, is allowed. --again overrides."""
+    A once bill with any last_paid is paid. Otherwise two independent refusals:
+    - R5: a payment dated on or before the previous due date pays a cycle ahead.
+    - R9: a payment within GUARD_DAYS of last_paid is a double-tap. R5 alone misses the
+      late case: paying after the due date advances goal_date past the second tap.
+    Paying late once, or on cadence for the next cycle, is allowed. --again overrides."""
     if bill.status == "done":
         return True
     if bill.recurrence == "once":
         return bill.last_paid is not None
-    return paid_on <= previous_due(bill)
+    if paid_on <= previous_due(bill):
+        return True
+    return (bill.last_paid is not None
+            and (paid_on - bill.last_paid).days < GUARD_DAYS[bill.recurrence])
 
 
 def find_bill(bills: list[Bill], query: str) -> Bill:
@@ -175,17 +191,21 @@ def _set_line(lines: list[str], key: str, value: str) -> None:
     lines.append(f"{key}: {value}\n")
 
 
-def mark_paid(bill: Bill, paid_on: date) -> None:
+def mark_paid(bill: Bill, paid_on: date, advance: bool = True) -> None:
+    """Record paid_on as last_paid. With advance (a normal payment) also move goal_date to
+    the next cycle, or mark a once bill done. Without it (pay --again, ruling R10) the
+    payment is an extra charge, not a new cycle, so goal_date and status stay put."""
     path = bill.path
     text = path.read_bytes().decode("utf-8")
     fm, end = _split_frontmatter(text, path)
     start = text.index(fm) if fm else text.index("\n") + 1
-    nxt = next_due(bill)
     lines = fm.splitlines(keepends=True)
     _set_line(lines, "last_paid", paid_on.isoformat())
-    _set_line(lines, "goal_date", (nxt or bill.goal_date).isoformat())
-    if nxt is None:
-        _set_line(lines, "status", "done")
+    if advance:
+        nxt = next_due(bill)
+        _set_line(lines, "goal_date", (nxt or bill.goal_date).isoformat())
+        if nxt is None:
+            _set_line(lines, "status", "done")
     new_text = text[:start] + "".join(lines) + text[start + len(fm):]
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".bill-", suffix=".md")
     tmp = Path(tmp_name)
