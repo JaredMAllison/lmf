@@ -20,6 +20,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
           "September", "October", "November", "December"]
 MISMATCH_RE = re.compile(r"- \[ \] (\d{4}-\d{2}-\d{2}) stated .*, difference (-?\$[\d,]+\.\d{2})")
 MEMBER_PREFIX = "equity:members:"
+EXPENSE_PREFIX = "expenses:house:"
 
 
 def _journal(vault: Path) -> Path:
@@ -30,16 +31,29 @@ def _log(vault: Path) -> Path:
     return Path(vault) / "Ledger" / "bulletins.log"
 
 
+class BulletinError(Exception):
+    pass
+
+
 def last_posted(vault: Path) -> date | None:
     path = _log(vault)
     if not path.exists():
         return None
     lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    return date.fromisoformat(lines[-1]) if lines else None
+    if not lines:
+        return None
+    try:
+        return date.fromisoformat(lines[-1])
+    except ValueError as e:
+        raise BulletinError(f"{path}: last line is not an ISO date: {lines[-1]!r}") from e
 
 
 def record_posted(vault: Path, today: date) -> None:
     """Append today's date; rewrite via temp + replace so a crash cannot leave a torn line."""
+    last = last_posted(vault)
+    if last is not None and today < last:
+        raise BulletinError(f"last bulletin was posted {last.isoformat()}; "
+                            f"refusing to record the earlier date {today.isoformat()}")
     path = _log(vault)
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     if old and not old.endswith("\n"):
@@ -64,7 +78,7 @@ def _short_date(d: date) -> str:
     return f"{MONTHS[d.month - 1][:3]} {d.day}"
 
 
-def _covered(vault: Path, after: date | None, shared_account: str) -> list[str]:
+def _covered(vault: Path, after: date | None, today: date, shared_account: str) -> list[str]:
     out = run_hledger(_journal(vault), "print", "expenses:house", "-O", "csv")
     txns: dict[str, list[dict]] = {}
     for row in csv.DictReader(io.StringIO(out)):
@@ -72,15 +86,21 @@ def _covered(vault: Path, after: date | None, shared_account: str) -> list[str]:
     lines = []
     for rows in txns.values():
         when = date.fromisoformat(rows[0]["date"])
-        if after is not None and when <= after:
+        if when > today or (after is not None and when <= after):
             continue
-        expense = next((r for r in rows if r["account"].startswith("expenses:house:")), None)
-        if expense is None:
+        expenses = [r for r in rows if r["account"].startswith(EXPENSE_PREFIX)]
+        if not expenses:
             continue
-        source = next((r["account"] for r in rows if r is not expense), shared_account)
-        payer = source[len(MEMBER_PREFIX):] if source.startswith(MEMBER_PREFIX) else "shared account"
-        amount = format_amount(Decimal(expense["amount"].replace(",", "")))
-        lines.append((when, f"{expense['description']} · {amount} · paid by {payer}"))
+        amount = sum((Decimal(r["amount"].replace(",", "")) for r in expenses), Decimal("0"))
+        sources = {r["account"] for r in rows if not r["account"].startswith(EXPENSE_PREFIX)}
+        text = f"{rows[0]['description']} · {format_amount(amount)}"
+        if len(sources) == 1:
+            source = next(iter(sources))
+            if source == shared_account:
+                text += " · paid by shared account"
+            elif source.startswith(MEMBER_PREFIX):
+                text += f" · paid by {source[len(MEMBER_PREFIX):]}"
+        lines.append((when, text))
     return [text for _, text in sorted(lines, key=lambda t: t[0])]
 
 
@@ -97,15 +117,17 @@ def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
         if m:
             diff = format_amount(abs(Decimal(m.group(2).replace("$", "").replace(",", ""))))
             flags.append(f"⚠️ Bank and ledger disagree by {diff} since {m.group(1)}")
+        else:  # flagged, never hidden: an unreadable line still raises the flag
+            flags.append("⚠️ Bank and ledger disagree (see Ledger/mismatches.md)")
     if flags:
         out += [""] + flags
     out += ["", f"Bills in the next {days} days:"]
     horizon = today + timedelta(days=days)
     due = sorted((b for b in load_bills(vault)
-                  if b.status == "queued" and today <= b.goal_date <= horizon),
+                  if b.status == "queued" and b.goal_date <= horizon),
                  key=lambda b: (b.goal_date, b.title))
     out += [f"{_short_date(b.goal_date)} · {b.title} · {format_amount(b.amount)}" for b in due] \
         or ["No bills due."]
     out += ["", "Covered since last bulletin:"]
-    out += _covered(vault, last_posted(vault), cfg.shared_account) or ["Nothing new."]
+    out += _covered(vault, last_posted(vault), today, cfg.shared_account) or ["Nothing new."]
     return "\n".join(out) + "\n"

@@ -6,12 +6,12 @@ from datetime import date
 from pathlib import Path
 
 from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
+from household.bulletin import BulletinError, record_posted, render_bulletin
 from household.config import Config, ConfigError, load_config
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                has_transactions)
-from household.reconcile import reconcile
-from household.bulletin import record_posted, render_bulletin
 from household.money import MoneyError, parse_amount, validate_text
+from household.reconcile import reconcile
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
 
@@ -107,9 +107,10 @@ def cmd_reconcile(args) -> int:
 
 def cmd_bulletin(args) -> int:
     on = parse_date(args.date) if args.date else date.today()
-    print(render_bulletin(Path(args.vault), on, args.days), end="")
+    text = render_bulletin(Path(args.vault), on, args.days)
     if args.posted:
         record_posted(Path(args.vault), on)
+    print(text, end="")
     return 0
 
 
@@ -156,7 +157,7 @@ def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (BillError, ConfigError, JournalError, MoneyError) as e:
+    except (BillError, BulletinError, ConfigError, JournalError, MoneyError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

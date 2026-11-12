@@ -122,9 +122,72 @@ def test_bulletin_never_reports_shortfall(vault):
                                          Posting("equity:members:alice")])])
     _bill(vault, "a", "Alpha", TODAY)
     out = render_bulletin(vault, TODAY)
+    # Substring check: fixture titles must not contain these ("Power" contains "owe").
     low = out.lower()
     for word in ("owe", "behind", "short", "hasn't", "has not", "didn't", "missing"):
         assert word not in low, word
     for name in ("alice", "bob", "carol"):
         for m in re.finditer(name, low):
             assert low[:m.start()].endswith("paid by "), (name, out)
+
+
+@requires_hledger
+def test_future_payment_not_covered_yet(vault):
+    j = _seed(vault)
+    append_transactions(j, [Transaction(date(2026, 11, 20), "Roof",
+                                        [Posting("expenses:house:maintenance", Decimal("9.00")),
+                                         Posting(SHARED)])])
+    assert "Roof" not in render_bulletin(vault, TODAY)
+    assert "Roof · $9.00" in render_bulletin(vault, date(2026, 11, 21))
+
+
+@requires_hledger
+def test_split_payment_sums_and_attributes(vault):
+    j = _seed(vault)
+    append_transactions(j, [
+        Transaction(date(2026, 11, 1), "Combo",
+                    [Posting("expenses:house:utilities", Decimal("10.00")),
+                     Posting("expenses:house:rent", Decimal("5.50")),
+                     Posting("equity:members:carol")]),
+        Transaction(date(2026, 11, 2), "Odd",
+                    [Posting("expenses:house:utilities", Decimal("3.00")),
+                     Posting("equity:opening")])])
+    out = render_bulletin(vault, TODAY)
+    assert "Combo · $15.50 · paid by carol" in out
+    assert "Odd · $3.00\n" in out
+
+
+@requires_hledger
+def test_unparseable_mismatch_still_flagged(vault):
+    _seed(vault)
+    (vault / "Ledger" / "mismatches.md").write_text("# m\n\n- [ ] garbled line\n")
+    assert "⚠️ Bank and ledger disagree (see Ledger/mismatches.md)" in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_past_due_bill_listed(vault):
+    _seed(vault)
+    _bill(vault, "a", "Alpha", date(2026, 11, 1))
+    _bill(vault, "b", "Beta", TODAY)
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 1 · Alpha · $50.00" in out
+    assert out.index("Alpha") < out.index("Beta")
+    assert "overdue" not in out.lower() and "late" not in out.lower()
+
+
+@requires_hledger
+def test_malformed_log_is_clear_error(vault, capsys):
+    _seed(vault)
+    (vault / "Ledger" / "bulletins.log").write_text("2026-10-05\nnot-a-date\n")
+    assert main(["bulletin", "--vault", str(vault), "--date", "2026-11-12"]) == 1
+    assert "bulletins.log" in capsys.readouterr().err
+
+
+@requires_hledger
+def test_posted_earlier_date_refused(vault, capsys):
+    _seed(vault)
+    log = vault / "Ledger" / "bulletins.log"
+    log.write_text("2026-11-12\n")
+    assert main(["bulletin", "--vault", str(vault), "--date", "2026-11-01", "--posted"]) == 1
+    assert "refusing" in capsys.readouterr().err
+    assert log.read_text() == "2026-11-12\n"
