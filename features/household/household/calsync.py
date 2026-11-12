@@ -27,6 +27,8 @@ from .ics import IcsError, event_to_ics, ics_to_fields
 SYNCED = ("uid", "title", "start", "end", "all_day", "location", "description",
           "rrule", "status")
 STATE_NAME = ".sync-state.json"
+UNTITLED = "(untitled)"
+MASS_VANISH_MIN = 3
 
 
 class CalSyncError(Exception):
@@ -63,9 +65,19 @@ def _iso(value) -> str:
     return value.isoformat() if isinstance(value, (date, datetime)) else value
 
 
+def _norm_rrule(text: str) -> str:
+    parts = [p for p in (text or "").split(";") if p]
+    return ";".join(sorted(parts, key=lambda p: p.split("=", 1)[0].upper()))
+
+
 def canon(fields: dict) -> dict:
-    """The synced fields only, dates as ISO strings, so both sides compare and hash alike."""
-    return {k: _iso(fields.get(k)) for k in SYNCED}
+    """The synced fields only, dates as ISO strings, so both sides compare and hash alike.
+    RRULE parts are order-normalized and an empty title reads as the placeholder note
+    creation uses, so an inexact round trip never looks like an edit."""
+    out = {k: _iso(fields.get(k)) for k in SYNCED}
+    out["rrule"] = _norm_rrule(out["rrule"])
+    out["title"] = out["title"] or UNTITLED
+    return out
 
 
 def note_fields(event: Event) -> dict:
@@ -81,8 +93,10 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _event_from(fields: dict, path: Path | None, base: Event | None = None) -> Event:
-    return Event(path=path, uid=fields["uid"], title=fields["title"] or "(untitled)",
+def _event_from(fields: dict, path: Path | None) -> Event:
+    if not fields["uid"].strip():
+        raise EventError("calendar event has no UID")
+    return Event(path=path, uid=fields["uid"], title=fields["title"] or UNTITLED,
                  start=fields["start"], end=fields["end"], all_day=fields["all_day"],
                  location=fields["location"], description=fields["description"],
                  rrule=fields["rrule"], status=fields["status"], sync_conflict=False)
@@ -90,7 +104,8 @@ def _event_from(fields: dict, path: Path | None, base: Event | None = None) -> E
 
 # ---------- I/O ----------
 
-def _atomic_write(path: Path, data: bytes) -> None:
+def _atomic_write(path: Path, data: bytes, exclusive: bool = False) -> None:
+    """exclusive: raise FileExistsError rather than replace an existing file."""
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".calsync-")
     tmp = Path(tmp_name)
     try:
@@ -99,7 +114,11 @@ def _atomic_write(path: Path, data: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.chmod(tmp, 0o664 & ~_umask())
-        os.replace(tmp, path)
+        if exclusive:
+            os.link(tmp, path)
+            tmp.unlink()
+        else:
+            os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -121,6 +140,12 @@ def _load_state(vault: Path) -> dict:
             raise ValueError("not an object")
     except (ValueError, UnicodeDecodeError) as e:
         raise CalSyncError(f"{p}: unreadable sync state: {e}") from e
+    for key, e in data.items():
+        if not (isinstance(e, dict) and isinstance(e.get("note"), str)
+                and isinstance(e.get("note_hash"), str)
+                and (e.get("ics_hash") is None or isinstance(e.get("ics_hash"), str))
+                and "ics_hash" in e):
+            raise CalSyncError(f"{p}: malformed sync state entry for {key!r}")
     return data
 
 
@@ -129,14 +154,18 @@ def _save_state(vault: Path, state: dict) -> None:
                   (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8"))
 
 
-def _salvage_uid(raw: bytes, pattern: str) -> str | None:
+def _salvage_uid(path: Path, pattern: str) -> str | None:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
     m = re.search(pattern, raw.decode("utf-8", "replace"), re.MULTILINE | re.IGNORECASE)
     return m.group(1).strip().strip("'\"") if m else None
 
 
 def load_notes_tolerant(vault: Path):
     """Like events.load_events, but a bad note is reported, not raised.
-    Returns (events, [(path, message)])."""
+    Returns (events, [(path, message, recovered_uid_or_None)])."""
     folder = Path(vault) / "Events"
     events, errors = [], []
     if folder.is_dir():
@@ -146,29 +175,46 @@ def load_notes_tolerant(vault: Path):
             try:
                 events.append(_parse(p))
             except (EventError, UnicodeDecodeError, OSError) as e:
-                errors.append((p, str(e)))
+                errors.append((p, str(e), _salvage_uid(p, r"^uid:\s*(.+)$")))
     return events, errors
 
 
-def _load_ics(vault: Path, tz: str):
+def _load_ics(vault: Path, tz: str, known: int = 0):
+    """known: how many events the state file knows. A missing folder with known events is
+    an error (never "everything was deleted"); with none it is created."""
     folder = vault / "Events" / ".ics"
-    folder.mkdir(parents=True, exist_ok=True)
+    if not folder.is_dir():
+        if known:
+            raise CalSyncError(f"calendar folder {folder} is missing; refusing to treat "
+                               f"{known} known events as deleted")
+        folder.mkdir(parents=True, exist_ok=True)
     found, errors = [], []
     for p in sorted(folder.glob("*.ics")):
         if p.name.startswith("."):
             continue
-        data = p.read_bytes()
         try:
-            found.append(_Ics(p, data, ics_to_fields(data, tz)))
-        except IcsError as e:
+            data = p.read_bytes()
+            fields = ics_to_fields(data, tz)
+            if not fields["uid"].strip():
+                raise IcsError("event has no UID")
+            found.append(_Ics(p, data, fields))
+        except (IcsError, OSError) as e:
             errors.append((p, str(e)))
     return found, errors
 
 
 def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None) -> bytes:
     data = event_to_ics(event, tz, found.data if found else None)
-    path = found.path if found else vault / "Events" / ".ics" / f"{uid_safe(event.uid)}.ics"
-    _atomic_write(path, data)
+    if found:
+        _atomic_write(found.path, data)
+        return data
+    folder = vault / "Events" / ".ics"
+    path = folder / f"{uid_safe(event.uid)}.ics"
+    try:
+        _atomic_write(path, data, exclusive=True)
+    except FileExistsError:  # another uid sanitizes to the same name: never overwrite it
+        digest = hashlib.sha256(event.uid.encode("utf-8")).hexdigest()[:8]
+        _atomic_write(folder / f"{uid_safe(event.uid)}-{digest}.ics", data)
     return data
 
 
@@ -181,29 +227,24 @@ def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes) -> dict
             "ics_hash": sha(ics_bytes)}
 
 
-def _reload(path: Path) -> Event:
-    return _parse(path)
-
-
 # ---------- reconcile ----------
 
-def reconcile(vault: Path, tz: str) -> SyncReport:
+def reconcile(vault: Path, tz: str, *, force: bool = False) -> SyncReport:
     vault = Path(vault)
     report = SyncReport()
     state = _load_state(vault)
     note_list, note_errors = load_notes_tolerant(vault)
-    ics_list, ics_errors = _load_ics(vault, tz)
+    ics_list, ics_errors = _load_ics(vault, tz, known=len(state))
 
     blocked: set[str] = set()
-    for path, msg in note_errors:
+    for path, msg, uid in note_errors:
         report.warnings.append(f"skipped unreadable note {path.name}: {msg}")
-        uid = _salvage_uid(path.read_bytes(), r"^uid:\s*(.+)$")
         if uid:
             blocked.add(uid)
         blocked.update(u for u, e in state.items() if e.get("note") == _rel(vault, path))
     for path, msg in ics_errors:
         report.warnings.append(f"skipped unreadable calendar file {path.name}: {msg}")
-        uid = _salvage_uid(path.read_bytes(), r"^UID:(.+)$")
+        uid = _salvage_uid(path, r"^UID:(.+)$")
         if uid:
             blocked.add(uid)
         blocked.update(u for u in state if uid_safe(u) + ".ics" == path.name)
@@ -211,7 +252,8 @@ def reconcile(vault: Path, tz: str) -> SyncReport:
     notes: dict[str, Event] = {}
     for ev in note_list:
         if ev.uid in notes:
-            report.warnings.append(f"skipped duplicate uid {ev.uid} in {ev.path.name}")
+            report.warnings.append(f"skipped duplicate uid {ev.uid} in "
+                                   f"{notes[ev.uid].path.name} and {ev.path.name}")
             blocked.add(ev.uid)
         else:
             notes[ev.uid] = ev
@@ -219,10 +261,19 @@ def reconcile(vault: Path, tz: str) -> SyncReport:
     for item in ics_list:
         uid = item.fields["uid"]
         if uid in icss:
-            report.warnings.append(f"skipped duplicate uid {uid} in {item.path.name}")
+            report.warnings.append(f"skipped duplicate uid {uid} in "
+                                   f"{icss[uid].path.name} and {item.path.name}")
             blocked.add(uid)
         else:
             icss[uid] = item
+
+    vanished = [u for u, e in state.items() if u in notes and u not in icss
+                and u not in blocked and e["ics_hash"] is not None]
+    if (len(vanished) > MASS_VANISH_MIN and len(vanished) * 2 > len(state)
+            and not force):
+        raise CalSyncError(f"{len(vanished)} of {len(state)} known events vanished from the "
+                           f"calendar folder; refusing to cancel them (rerun with force "
+                           f"if that is intended)")
 
     new_state: dict = {}
     for uid in sorted(set(notes) | set(icss) | set(state)):
@@ -253,7 +304,7 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
     if n is None:  # calendar copy only
         ev = _event_from(i.fields, None)
         path = write_event(vault, ev)
-        note = _reload(path)
+        note = _parse(path)
         if old is None:
             report.notes_created.append(note.title)
         else:
@@ -265,8 +316,12 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
     nf = note_fields(n)
 
     if i is None:  # note only
-        if old is not None and n.status != "cancelled":
-            n = _reload(write_event(vault, replace(n, status="cancelled")))
+        if old is not None and n.status == "cancelled":
+            # A phone deleting a cancelled event is final (R2-8): no churn.
+            return {**old, "note": _rel(vault, n.path), "ics_hash": None}
+        if old is not None and old["ics_hash"] is not None:
+            # Seen on the calendar before, now gone: the calendar deleted it.
+            n = _parse(write_event(vault, replace(n, status="cancelled")))
             nf = note_fields(n)
             report.cancelled.append(n.title)
         data = _write_ics(vault, n, tz, None)
@@ -274,28 +329,32 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         return _entry(vault, n.path, nf, data)
 
     if_ = canon(i.fields)
-    if old is None or (note_hash(nf) != old["note_hash"] and sha(i.data) != old["ics_hash"]):
-        # No history, or both sides changed. Equal content is not a conflict (it also
-        # covers a run interrupted after one side was already written).
+    if old is None:
         if nf == if_:
             return _entry(vault, n.path, nf, i.data)
         write_event(vault, replace(n, sync_conflict=True))
         report.conflicts.append(n.title)
-        return old
+        return None
 
+    # Which side changed is judged on synced fields only: a phone touching an alarm or
+    # re-serializing the file is not an edit.
     note_changed = note_hash(nf) != old["note_hash"]
-    ics_changed = sha(i.data) != old["ics_hash"]
+    ics_changed = note_hash(if_) != old["note_hash"]
+    if note_changed and ics_changed:
+        if nf == if_:  # also covers a run interrupted after one side was written
+            return _entry(vault, n.path, nf, i.data)
+        write_event(vault, replace(n, sync_conflict=True))
+        report.conflicts.append(n.title)
+        return old
     if note_changed:
         data = _write_ics(vault, n, tz, i)
         report.ics_written.append(n.title)
         return _entry(vault, n.path, nf, data)
-    if ics_changed:
-        if nf != if_:
-            n = _reload(write_event(vault, _event_from(i.fields, n.path, n)))
-            report.notes_updated.append(n.title)
-            nf = note_fields(n)
-        return _entry(vault, n.path, nf, i.data)
-    return {**old, "note": _rel(vault, n.path)}
+    if ics_changed and nf != if_:
+        n = _parse(write_event(vault, _event_from(i.fields, n.path)))
+        report.notes_updated.append(n.title)
+        nf = note_fields(n)
+    return _entry(vault, n.path, nf, i.data)
 
 
 # ---------- resolve ----------
@@ -322,12 +381,12 @@ def resolve(vault: Path, query: str, keep: Literal["note", "calendar"], tz: str)
     i = next((x for x in ics_list if x.fields["uid"] == n.uid), None)
     state = _load_state(vault)
     if keep == "note":
-        note = _reload(write_event(vault, replace(n, sync_conflict=False)))
+        note = _parse(write_event(vault, replace(n, sync_conflict=False)))
         data = _write_ics(vault, note, tz, i)
     else:
         if i is None:
             raise CalSyncError(f"no calendar copy of {n.title!r} to keep")
-        note = _reload(write_event(vault, _event_from(i.fields, n.path, n)))
+        note = _parse(write_event(vault, _event_from(i.fields, n.path)))
         data = i.data
     state[n.uid] = _entry(vault, note.path, note_fields(note), data)
     _save_state(vault, state)

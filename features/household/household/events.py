@@ -205,6 +205,8 @@ def _umask() -> int:
 
 def write_event(vault: Path, event: Event) -> Path:
     """Create Events/<slug>.md, or, when event.path exists, rewrite only its frontmatter."""
+    if not str(event.uid).strip():
+        raise EventError("event has no uid")
     fields = _fields(event)
     if event.path is not None and event.path.exists():
         path = event.path
