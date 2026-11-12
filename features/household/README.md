@@ -16,7 +16,7 @@ python -m household init --vault /path/to/new-vault
 
 `init` copies `template/` (grounding `VAULT.md` with the Household Administrator role archetype, SOPs, skills, example `household.yaml`) into an empty directory. Edit `household.yaml` for your members.
 
-Every command takes `--vault <path>` (default: current directory). Commands: `init` (available); `open`, `contribute`, `pay`, `reconcile`, `bulletin`, `forecast` (added by later tasks).
+Every command takes `--vault <path>` (default: current directory). Commands: `init`, `open`, `contribute`, `pay`, `reconcile`, `bulletin`, `forecast [--months 3] [--date D]` (expense-only; prints one line per month, then Total; writes nothing to the vault).
 
 ## Test
 

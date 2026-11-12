@@ -8,8 +8,9 @@ from pathlib import Path
 from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
 from household.bulletin import BulletinError, record_posted, render_bulletin
 from household.config import Config, ConfigError, load_config
+from household.forecast import expense_forecast
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
-                               has_transactions)
+                               format_amount, has_transactions)
 from household.money import MoneyError, parse_amount, validate_text
 from household.reconcile import reconcile
 
@@ -114,6 +115,15 @@ def cmd_bulletin(args) -> int:
     return 0
 
 
+def cmd_forecast(args) -> int:
+    on = parse_date(args.date) if args.date else date.today()
+    if args.months < 1:
+        raise MoneyError("--months must be at least 1")
+    for label, amount in expense_forecast(Path(args.vault), on, args.months):
+        print(f"{label}: {format_amount(amount)}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -150,6 +160,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.add_argument("--posted", action="store_true", help="also record today as the last bulletin")
     p.set_defaults(func=cmd_bulletin)
+    p = sub.add_parser("forecast", help="expense-only forecast from queued bills")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--months", type=int, default=3, help="months ahead (default 3)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.set_defaults(func=cmd_forecast)
     return parser
 
 
