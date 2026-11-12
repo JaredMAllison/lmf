@@ -6,6 +6,7 @@ import csv
 import io
 import os
 import re
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -21,6 +22,7 @@ MONTHS = ["January", "February", "March", "April", "May", "June", "July", "Augus
 MISMATCH_RE = re.compile(r"- \[ \] (\d{4}-\d{2}-\d{2}) stated .*, difference (-?\$[\d,]+\.\d{2})")
 MEMBER_PREFIX = "equity:members:"
 EXPENSE_PREFIX = "expenses:house:"
+LOG_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?: (\d+))?")
 
 
 def _journal(vault: Path) -> Path:
@@ -35,25 +37,45 @@ class BulletinError(Exception):
     pass
 
 
-def last_posted(vault: Path) -> date | None:
+@dataclass
+class Posted:
+    """One bulletins.log line: the bulletin's date and the highest journal txnidx it saw.
+    idx is None for old date-only lines, which fall back to the date filter."""
+    on: date
+    idx: int | None
+
+
+def last_posted(vault: Path) -> Posted | None:
     path = _log(vault)
     if not path.exists():
         return None
     lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if not lines:
         return None
+    m = LOG_RE.fullmatch(lines[-1])
     try:
-        return date.fromisoformat(lines[-1])
+        if not m:
+            raise ValueError
+        return Posted(date.fromisoformat(m.group(1)), int(m.group(2)) if m.group(2) else None)
     except ValueError as e:
-        raise BulletinError(f"{path}: last line is not an ISO date: {lines[-1]!r}") from e
+        raise BulletinError(f"{path}: last line is not 'YYYY-MM-DD [txnidx]': "
+                            f"{lines[-1]!r}") from e
+
+
+def max_txnidx(vault: Path) -> int:
+    """Highest transaction index in the journal. hledger numbers transactions in file
+    order and the journal is append-only, so a later write always gets a higher index."""
+    out = run_hledger(_journal(vault), "print", "-O", "csv")
+    return max((int(row["txnidx"]) for row in csv.DictReader(io.StringIO(out))), default=0)
 
 
 def record_posted(vault: Path, today: date) -> None:
-    """Append today's date; rewrite via temp + replace so a crash cannot leave a torn line."""
+    """Append 'today maxidx'; rewrite via temp + replace so a crash cannot leave a torn line."""
     last = last_posted(vault)
-    if last is not None and today < last:
-        raise BulletinError(f"last bulletin was posted {last.isoformat()}; "
+    if last is not None and today < last.on:
+        raise BulletinError(f"last bulletin was posted {last.on.isoformat()}; "
                             f"refusing to record the earlier date {today.isoformat()}")
+    idx = max_txnidx(vault)
     path = _log(vault)
     old = path.read_text(encoding="utf-8") if path.exists() else ""
     if old and not old.endswith("\n"):
@@ -61,7 +83,7 @@ def record_posted(vault: Path, today: date) -> None:
     tmp = path.with_name(f".{path.name}.tmp")
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(old + today.isoformat() + "\n")
+            f.write(f"{old}{today.isoformat()} {idx}\n")
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
@@ -78,15 +100,29 @@ def _short_date(d: date) -> str:
     return f"{MONTHS[d.month - 1][:3]} {d.day}"
 
 
-def _covered(vault: Path, after: date | None, today: date, shared_account: str) -> list[str]:
+def _is_new(when: date, idx: int, last: Posted | None, today: date) -> bool:
+    """Covered = not yet reported and not in the future. The last bulletin reported every
+    transaction with date <= last.on and txnidx <= last.idx, so anything outside that box
+    is new: a higher idx catches a payment recorded late with an earlier date, and a later
+    date catches a future-dated entry that was skipped then and has now come due."""
+    if when > today:
+        return False
+    if last is None:
+        return True
+    if last.idx is None:  # old date-only log line
+        return when > last.on
+    return idx > last.idx or when > last.on
+
+
+def _covered(vault: Path, last: Posted | None, today: date, shared_account: str) -> list[str]:
     out = run_hledger(_journal(vault), "print", "expenses:house", "-O", "csv")
     txns: dict[str, list[dict]] = {}
     for row in csv.DictReader(io.StringIO(out)):
         txns.setdefault(row["txnidx"], []).append(row)
     lines = []
-    for rows in txns.values():
+    for idx, rows in txns.items():
         when = date.fromisoformat(rows[0]["date"])
-        if when > today or (after is not None and when <= after):
+        if not _is_new(when, int(idx), last, today):
             continue
         expenses = [r for r in rows if r["account"].startswith(EXPENSE_PREFIX)]
         if not expenses:

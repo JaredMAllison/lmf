@@ -99,7 +99,7 @@ def test_preview_does_not_record(vault, capsys):
     assert not (vault / "Ledger" / "bulletins.log").exists()
     assert main(args + ["--posted"]) == 0
     capsys.readouterr()
-    assert (vault / "Ledger" / "bulletins.log").read_text() == "2026-11-12\n"
+    assert (vault / "Ledger" / "bulletins.log").read_text() == "2026-11-12 3\n"
     assert main(args) == 0
     after = capsys.readouterr().out
     assert "Electric" not in after and "Water" not in after
@@ -191,3 +191,49 @@ def test_posted_earlier_date_refused(vault, capsys):
     assert main(["bulletin", "--vault", str(vault), "--date", "2026-11-01", "--posted"]) == 1
     assert "refusing" in capsys.readouterr().err
     assert log.read_text() == "2026-11-12\n"
+
+
+@requires_hledger
+def test_late_recorded_payment_covered_next_time(vault, capsys):
+    j = _seed(vault)
+    args = ["bulletin", "--vault", str(vault), "--date", "2026-11-12"]
+    assert main(args + ["--posted"]) == 0
+    capsys.readouterr()
+    # Recorded after the post, but dated before it.
+    append_transactions(j, [Transaction(date(2026, 11, 3), "Late gas",
+                                        [Posting("expenses:house:utilities", Decimal("7.00")),
+                                         Posting(SHARED)])])
+    out = render_bulletin(vault, date(2026, 11, 13))
+    assert "Late gas · $7.00 · paid by shared account" in out
+    assert "Electric" not in out and "Water" not in out
+
+
+@requires_hledger
+def test_future_dated_txn_covered_once_its_date_arrives(vault, capsys):
+    j = _seed(vault)
+    append_transactions(j, [Transaction(date(2026, 11, 20), "Roof",
+                                        [Posting("expenses:house:maintenance", Decimal("9.00")),
+                                         Posting(SHARED)])])
+    assert main(["bulletin", "--vault", str(vault), "--date", "2026-11-12", "--posted"]) == 0
+    assert "Roof" not in capsys.readouterr().out
+    out = render_bulletin(vault, date(2026, 11, 21))
+    assert "Roof · $9.00" in out and "Electric" not in out
+
+
+@requires_hledger
+def test_log_line_records_date_and_txnidx(vault):
+    _seed(vault)
+    assert main(["bulletin", "--vault", str(vault), "--date", "2026-11-12", "--posted"]) == 0
+    assert (vault / "Ledger" / "bulletins.log").read_text() == "2026-11-12 3\n"
+
+
+@requires_hledger
+def test_old_date_only_log_line_still_parses(vault):
+    j = _seed(vault)
+    (vault / "Ledger" / "bulletins.log").write_text("2026-10-05\n")
+    append_transactions(j, [Transaction(date(2026, 10, 4), "Old late",
+                                        [Posting("expenses:house:utilities", Decimal("1.00")),
+                                         Posting(SHARED)])])
+    out = render_bulletin(vault, TODAY)
+    # Date-only line: idx unknown, so the old date filter applies.
+    assert "Water" in out and "Electric" not in out and "Old late" not in out
