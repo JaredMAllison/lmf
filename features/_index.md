@@ -15,6 +15,7 @@ Full inventory of features, skills, and memory types. Each entry tagged:
 | Notification gate | Urgency × cognitive load ceiling per context | [universal] |
 | LMF profile | Structured cognitive self-model; machine-readable frontmatter | [universal] |
 | Vault / knowledge base | Persistent flat-file second mind | [universal] |
+| household | Plain-text household ledger for a shared extension vault: bills, reconciliation, bulletin, forecast | [universal] |
 | Private vault | Personal content fully isolated from ambient context | [universal] |
 
 ## Lifecycle Scripts
