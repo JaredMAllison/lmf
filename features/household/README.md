@@ -37,6 +37,10 @@ Behaviours worth knowing:
 - `forecast` covers expenses only: the current month plus `--months` following months. One line per month, then Total.
 - Bill titles become ledger descriptions. Titles must not contain `;`, `=`, `|` or control characters, must not start with a date, `*`, `!` or `(`, and must not be `Reconciled with bank`. A bill `status` must be `queued`, `done` or `cancelled`.
 
+## Run log
+
+Every command appends exactly one JSON line to `<vault>/Logs/household.log` (created on first use): `ts`, `run_id`, `command`, `args`, `status` (`ok`, `refused`, `error`), `exit_code`, `message` and a command-specific `outcome` (amounts, bill stem, reconcile figures, sync report with uids, and on a vdirsyncer failure the `phase`, exit code and last 2000 characters of its stderr). It is append-only and never rewritten. The bulletin text and credentials are never logged. If the log cannot be written, the command prints a one-line warning on stderr and keeps its own exit code. Use it to answer "what ran, and what happened" when something went wrong; `grep '"status": "refused"' Logs/household.log` finds refusals.
+
 ## Adding a member or a category
 
 The journal is checked strictly (`hledger check accounts commodities`). Add the name to `household.yaml` **and** add a matching `account` line to `Ledger/house.journal` (`account equity:members:<member>` or `account expenses:house:<category>`). Either edit alone makes writes fail.

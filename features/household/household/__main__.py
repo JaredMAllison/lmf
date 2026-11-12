@@ -18,10 +18,11 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
 from household.calsync import (CalSyncError, MassVanishError, SyncReport,
-                               check_local_integrity, clear_pulled,
+                               check_local_integrity, clear_pulled, load_notes_tolerant,
                                prune_pulled, record_pulled, save_seq_floor, save_state)
 from household.calsync import reconcile as calendar_reconcile
 from household.calsync import resolve as calendar_resolve
+from household.runlog import STDERR_TAIL, RunLog, finish, note
 from household.vdir import VdirError, run_vdirsyncer
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
@@ -33,6 +34,8 @@ def cmd_init(args) -> int:
         print(f"error: {target} exists and is not an empty directory", file=sys.stderr)
         return 1
     shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
+    note(args, target=str(target))
+    args.log_vault = target            # no vault log existed before: log into the new one
     print(f"created household vault at {target}")
     return 0
 
@@ -56,6 +59,7 @@ def cmd_open(args) -> int:
     amount = parse_balance(args.balance)
     append_transactions(j, [Transaction(parse_date(args.date), "Opening balance", [
         Posting(cfg.shared_account, amount), Posting("equity:opening")])])
+    note(args, amount=str(amount), date=args.date)
     print(f"opened with balance {amount}")
     return 0
 
@@ -68,6 +72,7 @@ def cmd_contribute(args) -> int:
     when = parse_date(args.date) if args.date else date.today()
     append_transactions(journal_path(args.vault), [Transaction(when, f"Contribution from {args.member}", [
         Posting(cfg.shared_account, amount), Posting(f"equity:members:{args.member}")])])
+    note(args, amount=str(amount), member=args.member, date=str(when))
     print(f"recorded {amount} from {args.member}")
     return 0
 
@@ -75,6 +80,7 @@ def cmd_contribute(args) -> int:
 def cmd_pay(args) -> int:
     cfg: Config = load_config(args.vault)
     bill = find_bill(load_bills(args.vault), args.bill)
+    note(args, bill_title=bill.title, bill_stem=bill.path.stem, again=bool(args.again))
     if bill.status == "cancelled":
         raise BillError(f"{bill.path.name} is cancelled")
     when = parse_date(args.date) if args.date else date.today()
@@ -89,6 +95,7 @@ def cmd_pay(args) -> int:
     else:
         raise ConfigError(f"unknown payer {payer!r}; use shared or one of: {', '.join(cfg.members)}")
     amount = parse_amount(args.amount) if args.amount else bill.amount
+    note(args, amount=str(amount), payer=payer)
     description = validate_text(bill.title, "title")
     append_transactions(journal_path(args.vault), [Transaction(
         when, description,
@@ -97,18 +104,52 @@ def cmd_pay(args) -> int:
     try:
         mark_paid(bill, when, advance=not args.again)
     except (OSError, ValueError) as e:
+        note(args, journal_written=True, bill_updated=False)
+        args.runlog.status = "error"
         print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
               f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
               file=sys.stderr)
         return 1
+    try:
+        note(args, new_goal_date=str(find_bill(load_bills(args.vault), args.bill).goal_date))
+    except BillError:
+        pass                           # the payment is done; a log detail must not fail it
     print(f"paid {bill.title}: {amount} from {payer}")
     return 0
+
+
+def count_resolved(vault: Path) -> int:
+    """Resolved ('- [x]') lines in Ledger/mismatches.md, to log how many a reconcile closed."""
+    try:
+        text = (vault / "Ledger" / "mismatches.md").read_text(encoding="utf-8")
+    except OSError:
+        return 0
+    return sum(1 for ln in text.splitlines() if ln.startswith("- [x]"))
+
+
+def bulletin_counts(text: str) -> dict:
+    """Line counts per bulletin section; the text itself is never logged."""
+    section, counts = "header", {"flags": 0, "bills": 0, "covered": 0}
+    for ln in text.splitlines():
+        if ln.startswith("Bills in the next"):
+            section = "bills"
+        elif ln.startswith("Covered since"):
+            section = "covered"
+        elif ln.startswith("⚠️"):
+            counts["flags"] += 1
+        elif ln.strip() and section in ("bills", "covered") and ln not in ("No bills due.",
+                                                                           "Nothing new."):
+            counts[section] += 1
+    return counts
 
 
 def cmd_reconcile(args) -> int:
     stated = parse_balance(args.balance)
     on = parse_date(args.date) if args.date else date.today()
+    before = count_resolved(Path(args.vault))
     r = reconcile(Path(args.vault), stated, on)
+    note(args, stated=str(r.stated), ledger=str(r.computed), matched=r.matched,
+         resolved=count_resolved(Path(args.vault)) - before)
     if r.matched:
         print(f"matched: ledger and bank agree at {r.computed} on {on}")
     else:
@@ -121,6 +162,7 @@ def cmd_bulletin(args) -> int:
     text = render_bulletin(Path(args.vault), on, args.days)
     if args.posted:
         record_posted(Path(args.vault), on)
+    note(args, posted=bool(args.posted), counts=bulletin_counts(text))
     print(text, end="")
     return 0
 
@@ -129,7 +171,9 @@ def cmd_forecast(args) -> int:
     on = parse_date(args.date) if args.date else date.today()
     if args.months < 1:
         raise MoneyError("--months must be at least 1")
-    for label, amount in expense_forecast(Path(args.vault), on, args.months):
+    rows = expense_forecast(Path(args.vault), on, args.months)
+    note(args, months=args.months, total=str(rows[-1][1]))
+    for label, amount in rows:
         print(f"{label}: {format_amount(amount)}")
     return 0
 
@@ -151,6 +195,7 @@ def cmd_event_add(args) -> int:
                   description=description, rrule=rrule,
                   status="confirmed", sync_conflict=False)
     path = write_event(Path(args.vault), event)
+    note(args, uid=event.uid, title=title)
     print(f"created {path}")
     return 0
 
@@ -202,7 +247,7 @@ def vdir_failure(e: VdirError, config: Path) -> VdirError:
                      "vdirsyncer --force-delete; see SOPs/calendar.md.")
 
 
-def vdir_sync(config: Path, *, discover: bool = False) -> None:
+def vdir_sync(config: Path, *, discover: bool = False, phase: str = "pull") -> None:
     """One handler for every vdirsyncer sync. With discover=True it runs `discover` once if
     vdirsyncer says the pair was never discovered (the only text match left: vdirsyncer
     exposes no exit code for it)."""
@@ -212,10 +257,35 @@ def vdir_sync(config: Path, *, discover: bool = False) -> None:
         except VdirError as e:
             if not (discover and "vdirsyncer discover" in str(e)):
                 raise
+            phase = "discover"
             run_vdirsyncer(config, "discover")
+            phase = "pull"
             run_vdirsyncer(config, "sync")
     except VdirError as e:
-        raise vdir_failure(e, config) from e
+        e.phase = phase                # lets the run log say which step failed
+        translated = vdir_failure(e, config)
+        translated.phase, translated.exit_code, translated.stderr = e.phase, e.exit_code, e.stderr
+        raise translated from e
+
+
+def note_vdir_failure(args, e: VdirError) -> None:
+    note(args, phase=e.phase, vdirsyncer_exit_code=e.exit_code,
+         vdirsyncer_stderr=(e.stderr or "")[-STDERR_TAIL:])
+
+
+def report_outcome(vault: Path, r: SyncReport) -> dict:
+    """The SyncReport as {list: [{title, uid}]}. The report carries titles only, so uids are
+    looked up from the event notes (None if a title is not found)."""
+    try:
+        notes, _ = load_notes_tolerant(vault)
+        uids = {e.title: e.uid for e in notes}
+    except Exception:                  # a log detail must never fail the sync
+        uids = {}
+    out = {name: [{"title": t, "uid": uids.get(t)} for t in getattr(r, name)]
+           for name in ("notes_created", "notes_updated", "ics_written", "cancelled",
+                        "conflicts", "notes_recreated")}
+    out["warnings"] = list(r.warnings)
+    return out
 
 
 def print_report(r: SyncReport, pushed: bool = False) -> None:
@@ -239,16 +309,23 @@ def ics_names(vault: Path) -> set[str]:
     return {p.name for p in folder.glob("*.ics") if not p.name.startswith(".")}
 
 
+def _leading_int(text: str) -> int | None:
+    m = re.match(r"\d+", text)
+    return int(m.group()) if m else None
+
+
 def cmd_calendar_sync(args) -> int:
     vault = Path(args.vault)
     tz, config = calendar_config(args.vault)
     network = not args.no_network
+    note(args, network=network, force=bool(args.force))
     # A recorded .ics missing locally is a lost file, not a calendar deletion: vdirsyncer
     # would push it, and a reconcile would cancel the note. Checked in every mode, ignoring
     # --force. Only files vdirsyncer itself removed (the marker) are exempt.
     prune_pulled(vault)
     missing = check_local_integrity(vault)
     if missing:
+        note(args, missing_files=list(missing))
         shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
         raise CalSyncError(
             f"{len(missing)} calendar file(s) recorded as synced are missing from "
@@ -256,22 +333,33 @@ def cmd_calendar_sync(args) -> int:
             "Restore Events/.ics (e.g. git checkout) and re-run. --force does not override this.")
     if network:
         names_before = ics_names(vault)
-        vdir_sync(config, discover=True)   # a failure here has touched nothing
+        try:
+            vdir_sync(config, discover=True)   # a failure here has touched nothing
+        except VdirError as e:
+            note_vdir_failure(args, e)
+            args.runlog.status = "error"
+            raise
         pulled = names_before - ics_names(vault)
         prune_pulled(vault)                # a file vdirsyncer just brought back is no longer exempt
     else:
         pulled = set()
+    note(args, pulled_deletions=sorted(pulled))
     try:
         report = calendar_reconcile(vault, tz, force=args.force, save=not network)
     except MassVanishError as e:
+        note(args, vanished_count=_leading_int(str(e)), marker_written=sorted(pulled))
         if pulled:
             record_pulled(vault, pulled)   # lets a --force re-run past the integrity check
         raise CalSyncError(f"{e}. Re-run `calendar sync --force` only if those deletions "
                            "are real.") from e
+    note(args, report=report_outcome(vault, report))
     if network:
         try:
-            vdir_sync(config)
+            vdir_sync(config, phase="push")
         except VdirError as e:
+            note_vdir_failure(args, e)
+            args.runlog.status = "error"
+            args.runlog.message = str(e)
             print_report(report, False)
             save_seq_floor(vault, report.state)
             print(f"error: {e}\nlocal notes are updated; the calendar push failed; the next sync "
@@ -280,6 +368,7 @@ def cmd_calendar_sync(args) -> int:
             return 1
         save_state(vault, report.state)    # the state advances only once the push succeeded
     clear_pulled(vault)
+    note(args, marker_cleared=True)
     print_report(report, network)
     return 0
 
@@ -287,6 +376,7 @@ def cmd_calendar_sync(args) -> int:
 def cmd_calendar_resolve(args) -> int:
     tz, _ = calendar_config(args.vault)
     calendar_resolve(Path(args.vault), args.event, args.keep, tz)
+    note(args, event=args.event, keep=args.keep)
     print(f"resolved {args.event!r}: kept the {args.keep}; run `calendar sync` to propagate")
     return 0
 
@@ -367,12 +457,30 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
+    args.runlog = log = RunLog(args)
     try:
-        return args.func(args)
+        code = args.func(args)
     except (BillError, BulletinError, CalSyncError, ConfigError, EventError,
             JournalError, MoneyError, VdirError) as e:
         print(f"error: {e}", file=sys.stderr)
+        status = "error" if isinstance(e, VdirError) else "refused"
+        if isinstance(e, MassVanishError):
+            log.outcome.setdefault("vanished_count", _leading_int(str(e)))
+        _finish(args, log, status, 1, str(e))
         return 1
+    except BaseException as e:             # logged as an error; the original crash still propagates
+        if not isinstance(e, (KeyboardInterrupt, SystemExit)):
+            _finish(args, log, "error", 1, f"{type(e).__name__}: {e}")
+        raise
+    _finish(args, log, "ok" if code == 0 else "error", code)
+    return code
+
+
+def _finish(args, log: RunLog, status: str, code: int, message: str = "") -> None:
+    vault = getattr(args, "log_vault", None)
+    if vault is None and args.command == "init":
+        return                         # a failed init must not write into a directory that is not a vault
+    finish(log, vault or args.vault, status, code, message)
 
 
 if __name__ == "__main__":

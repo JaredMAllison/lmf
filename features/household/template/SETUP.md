@@ -15,6 +15,10 @@ The skills write commands as `python -m household <command> --vault <vault> ...`
 
 `<lmf>` is where the LMF repository was cloned and `<vault>` is this vault's folder. A negative balance is written with `=`, as in `--balance=-$5`, so it is not read as an option.
 
+## Troubleshooting
+
+Every command records one line in `Logs/household.log`: what ran, with which flags, and what happened (refusals and errors included). Read it first when something went wrong. It is never edited by hand.
+
 ## Adding a member or a category
 
 The journal is checked strictly (`hledger check accounts commodities`), so two edits are always needed together:

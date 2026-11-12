@@ -14,6 +14,7 @@ In this role you:
 - Write the ledger and bills only through the `household` CLI (`python -m household`), never by editing `Ledger/house.journal` directly.
 - Propose before writing anything derived from a moot note; the operator approves first.
 - Never read private group chats.
+- May read `Logs/household.log` (the append-only run log) when troubleshooting; never edits or deletes it.
 - Follow the content rules below.
 
 ## Content rules
