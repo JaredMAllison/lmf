@@ -61,3 +61,18 @@ def test_amount_renders_with_thousands(vault):
     append_transactions(j, [t])
     text = j.read_text()
     assert "$1,234.56" in text and "; note" in text
+
+
+@requires_hledger
+def test_render_rejects_account_with_newline(vault):
+    j = _journal(vault)
+    before = j.read_bytes()
+    bad = Transaction(date(2026, 1, 5), "x", [
+        Posting("assets:shared-checking", Decimal("1.00")),
+        Posting("equity:members:bob\n", None),
+    ])
+    with pytest.raises(JournalError):
+        append_transactions(j, [bad])
+    assert j.read_bytes() == before
+    with pytest.raises(JournalError):
+        balance(j, "assets:shared-checking\n")

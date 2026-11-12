@@ -62,7 +62,7 @@ def render(txn: Transaction) -> str:
         head += f"  ; {txn.comment.strip()}"
     lines = [head]
     for p in txn.postings:
-        if not ACCOUNT_RE.match(p.account):
+        if not ACCOUNT_RE.fullmatch(p.account):
             raise JournalError(f"invalid account name {p.account!r}")
         lines.append(f"    {p.account}" + (f"  {format_amount(p.amount)}" if p.amount is not None else ""))
     return "\n".join(lines) + "\n"
@@ -94,7 +94,7 @@ def append_transactions(journal: Path, txns: list[Transaction]) -> None:
 
 
 def balance(journal: Path, account: str, as_of: date | None = None) -> Decimal:
-    if not ACCOUNT_RE.match(account):
+    if not ACCOUNT_RE.fullmatch(account):
         raise JournalError(f"invalid account name {account!r}")
     args = ["bal", f"acct:^{account}$", "--flat", "-N", "-O", "csv"]
     if as_of is not None:

@@ -106,3 +106,21 @@ def test_contribute_records(vault):
     r = run_cli("contribute", "--vault", str(vault), "--member", "bob", "--amount", "$25", "--date", "2026-01-03")
     assert r.returncode == 0, r.stderr
     assert "equity:members:bob" in (vault / "Ledger/house.journal").read_text()
+
+
+def test_config_rejects_trailing_newline_member(vault):
+    _write(vault, 'members: ["alice\\n"]\nseat_holder: "alice\\n"\ncategories: [rent]\n')
+    with pytest.raises(ConfigError):
+        load_config(vault)
+
+
+def test_config_rejects_trailing_newline_category(vault):
+    _write(vault, 'members: [alice]\nseat_holder: alice\ncategories: ["rent\\n"]\n')
+    with pytest.raises(ConfigError):
+        load_config(vault)
+
+
+def test_config_rejects_duplicate_category(vault):
+    _write(vault, "members: [alice]\nseat_holder: alice\ncategories: [rent, rent]\n")
+    with pytest.raises(ConfigError):
+        load_config(vault)

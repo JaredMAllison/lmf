@@ -34,7 +34,7 @@ def load_config(vault: Path) -> Config:
     if not isinstance(members, list) or not members:
         raise ConfigError("household.yaml: members must be a non-empty list")
     for m in members:
-        if not isinstance(m, str) or not MEMBER_RE.match(m):
+        if not isinstance(m, str) or not MEMBER_RE.fullmatch(m):
             raise ConfigError(f"invalid member name {m!r}: use lowercase letters, digits, hyphens")
     if len(set(members)) != len(members):
         raise ConfigError("duplicate member in members")
@@ -46,7 +46,7 @@ def load_config(vault: Path) -> Config:
         raise ConfigError("categories must be a list of names")
     for c in categories:
         # Categories become hledger account segments, so they get the same strict check.
-        if not MEMBER_RE.match(c):
+        if not MEMBER_RE.fullmatch(c):
             raise ConfigError(f"invalid category name {c!r}: use lowercase letters, digits, hyphens")
     if len(set(categories)) != len(categories):
         raise ConfigError("duplicate category in categories")

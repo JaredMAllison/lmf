@@ -16,7 +16,7 @@ class MoneyError(ValueError):
 def parse_amount(text: str) -> Decimal:
     """'$142', '142.5', '1,200.00' -> Decimal at two places. Rejects zero, negatives, junk."""
     raw = (text or "").strip()
-    m = AMOUNT_RE.match(raw)
+    m = AMOUNT_RE.fullmatch(raw)
     if not m:
         raise MoneyError(f"not a valid amount: {text!r}")
     digits = raw.lstrip("$").replace(",", "")
