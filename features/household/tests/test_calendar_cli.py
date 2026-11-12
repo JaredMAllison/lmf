@@ -253,7 +253,7 @@ def test_mass_remote_deletion_then_force_converges(vdir_pair, capsys):
     assert cancelled_count(vdir_pair.vault) == 5 and not marker.exists()
     capsys.readouterr()
     assert main(["calendar", "sync", "--vault", v]) == 0
-    assert "already in sync" in capsys.readouterr().out
+    assert "calendar synced" in capsys.readouterr().out
     assert cancelled_count(vdir_pair.vault) == 5
     # the 3 survivors are untouched; the 5 cancelled copies are the only other uploads
     texts = [f.read_text() for f in remote_ics(vdir_pair.remote)]
@@ -292,6 +292,33 @@ def test_marker_does_not_exempt_other_local_losses(vdir_pair, capsys):
     assert "1 calendar file(s)" in capsys.readouterr().err
     assert note_texts(vdir_pair.vault) == notes_before
     assert len(remote_ics(vdir_pair.remote)) == 3
+
+
+def phone_ics(n: int) -> str:
+    return ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//phone//EN\r\nBEGIN:VEVENT\r\n"
+            f"UID:phone-{n}\r\nDTSTAMP:20261101T000000Z\r\nDTSTART;VALUE=DATE:203108{n + 1:02d}\r\n"
+            f"SUMMARY:Phone event {n}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+
+
+def test_stale_marker_entry_pruned_when_file_returns(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    for i in range(10):                      # phone-origin: same file name on both sides
+        (vdir_pair.remote / f"phone-{i}.ics").write_text(phone_ics(i))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    for i in range(7):
+        (vdir_pair.remote / f"phone-{i}.ics").unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 1           # refuses, writes marker
+    marker = vdir_pair.vault / "Events" / ".pulled-deletions.json"
+    assert "phone-0.ics" in marker.read_text()
+    (vdir_pair.remote / "phone-0.ics").write_text(phone_ics(0))    # the remote re-creates one
+    assert main(["calendar", "sync", "--vault", v]) == 1           # still refuses the rest
+    assert (vdir_pair.vault / "Events" / ".ics" / "phone-0.ics").is_file()
+    assert "phone-0.ics" not in marker.read_text()
+    (vdir_pair.vault / "Events" / ".ics" / "phone-0.ics").unlink() # now a real local loss
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 1
+    assert "1 calendar file(s)" in capsys.readouterr().err
+    assert (vdir_pair.remote / "phone-0.ics").is_file()
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory permissions")

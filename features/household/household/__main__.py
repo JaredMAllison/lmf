@@ -18,8 +18,8 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
 from household.calsync import (CalSyncError, MassVanishError, SyncReport,
-                               check_local_integrity, clear_pulled, load_state,
-                               record_pulled, save_seq_floor, save_state)
+                               check_local_integrity, clear_pulled,
+                               prune_pulled, record_pulled, save_seq_floor, save_state)
 from household.calsync import reconcile as calendar_reconcile
 from household.calsync import resolve as calendar_resolve
 from household.vdir import VdirError, run_vdirsyncer
@@ -246,6 +246,7 @@ def cmd_calendar_sync(args) -> int:
     # A recorded .ics missing locally is a lost file, not a calendar deletion: vdirsyncer
     # would push it, and a reconcile would cancel the note. Checked in every mode, ignoring
     # --force. Only files vdirsyncer itself removed (the marker) are exempt.
+    prune_pulled(vault)
     missing = check_local_integrity(vault)
     if missing:
         shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
@@ -253,11 +254,11 @@ def cmd_calendar_sync(args) -> int:
             f"{len(missing)} calendar file(s) recorded as synced are missing from "
             f"Events/.ics ({shown}); stopping before anything is changed or pushed. "
             "Restore Events/.ics (e.g. git checkout) and re-run. --force does not override this.")
-    before = load_state(vault)
     if network:
         names_before = ics_names(vault)
         vdir_sync(config, discover=True)   # a failure here has touched nothing
         pulled = names_before - ics_names(vault)
+        prune_pulled(vault)                # a file vdirsyncer just brought back is no longer exempt
     else:
         pulled = set()
     try:
@@ -279,7 +280,7 @@ def cmd_calendar_sync(args) -> int:
             return 1
         save_state(vault, report.state)    # the state advances only once the push succeeded
     clear_pulled(vault)
-    print_report(report, network and report.state != before)
+    print_report(report, network)
     return 0
 
 

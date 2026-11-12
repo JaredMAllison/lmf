@@ -183,6 +183,22 @@ def load_pulled(vault: Path) -> dict[str, dict]:
         return {}
 
 
+def prune_pulled(vault: Path) -> None:
+    """A marker entry is valid only while its file is still absent. If vdirsyncer brought the
+    file back, a later loss of it is a real local loss and must not be exempt."""
+    vault = Path(vault)
+    pulled = load_pulled(vault)
+    if not pulled and not (vault / "Events" / PULLED_NAME).exists():
+        return
+    folder = vault / "Events" / ".ics"
+    keep = [e for n, e in pulled.items() if not (folder / n).exists()]
+    if not keep:
+        clear_pulled(vault)
+    elif len(keep) != len(pulled):
+        _atomic_write(vault / "Events" / PULLED_NAME,
+                      (json.dumps({"pulled": keep}, indent=2) + "\n").encode("utf-8"))
+
+
 def record_pulled(vault: Path, names: set[str]) -> None:
     vault = Path(vault)
     state = _load_state(vault)
