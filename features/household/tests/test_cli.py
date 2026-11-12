@@ -133,3 +133,51 @@ def test_every_command_has_a_skill():
     skills = "\n".join(p.read_text() for p in (FEATURE_ROOT / "template" / "Skills").glob("*.md"))
     missing = [c for c in sub.choices if f"python -m household {c} " not in skills]
     assert not missing, f"commands with no skill: {missing}"
+
+
+@pytest.mark.parametrize("acct", ["Assets:Shared", "assets::x", "assets:shared checking", "assets:x\n"])
+def test_config_rejects_bad_shared_account(vault, acct):
+    from household.config import ConfigError, load_config
+    y = vault / "household.yaml"
+    y.write_text(y.read_text().replace("shared_account: assets:shared-checking",
+                                       f"shared_account: {acct!r}"))
+    with pytest.raises(ConfigError, match="shared_account"):
+        load_config(vault)
+
+
+ASCII_ENV = {"PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "C"}
+
+
+def _run_ascii(code, *argv):
+    import os
+    return subprocess.run([sys.executable, "-c", code, *argv], cwd=FEATURE_ROOT,
+                          capture_output=True, text=True, env=dict(os.environ, **ASCII_ENV))
+
+
+def test_config_reads_utf8_under_ascii_locale(vault):
+    # household.yaml is UTF-8 regardless of the caller's locale.
+    y = vault / "household.yaml"
+    y.write_text("# Café household\n" + y.read_text(), encoding="utf-8")
+    r = _run_ascii("import sys; from household.config import load_config; "
+                   "print(load_config(sys.argv[1]).members)", str(vault))
+    assert r.returncode == 0, r.stderr
+    assert "alice" in r.stdout
+
+
+@requires_hledger
+def test_journal_io_is_utf8_under_ascii_locale(vault):
+    # The CLI's own read and write of the journal are UTF-8 regardless of locale. (hledger
+    # itself still decodes by locale; that is outside the CLI and noted in the fix report.)
+    j = vault / "Ledger" / "house.journal"
+    j.write_text(j.read_text() + "; Café\n", encoding="utf-8")
+    r = _run_ascii(
+        "import sys; from datetime import date; from decimal import Decimal\n"
+        "from household.journal import JournalError, Posting, Transaction, append_transactions\n"
+        "try:\n"
+        "    append_transactions(sys.argv[1], [Transaction(date(2026, 1, 1), 'Opening balance', "
+        "[Posting('assets:shared-checking', Decimal('1.00')), Posting('equity:opening')])])\n"
+        "except JournalError as e:\n"
+        "    print('journal-error', e)\n", str(j))
+    assert r.returncode == 0, r.stderr
+    assert "Unicode" not in r.stderr + r.stdout
+    assert "; Café\n" in j.read_text(encoding="utf-8")

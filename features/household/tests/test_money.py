@@ -29,3 +29,25 @@ def test_validate_text_rejects_injection(text):
 
 def test_validate_text_strips_and_accepts():
     assert validate_text("  Electric Co  ", "payee") == "Electric Co"
+
+
+@pytest.mark.parametrize("text", ["*Electric", "!Electric", "(123) Electric"])
+def test_validate_text_rejects_status_and_code_markers(text):
+    with pytest.raises(MoneyError):
+        validate_text(text, "title")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("0", "0.00"), ("$0", "0.00"), ("-5", "-5.00"), ("-$5", "-5.00"), ("$-5", "-5.00"),
+    ("-1,200.50", "-1200.50"), ("142.5", "142.50"),
+])
+def test_parse_balance_accepts_zero_and_negative(text, expected):
+    from household.money import parse_balance
+    assert parse_balance(text) == Decimal(expected)
+
+
+@pytest.mark.parametrize("text", ["--5", "5-", "$$5", "-$-5", "1.234", "", "abc", "- 5"])
+def test_parse_balance_rejects(text):
+    from household.money import parse_balance
+    with pytest.raises(MoneyError):
+        parse_balance(text)

@@ -74,3 +74,38 @@ def test_cli_reconcile_exits_zero_on_both(vault, capsys):
     assert "not matched" in capsys.readouterr().out.lower()
     assert main(["reconcile", "--vault", str(vault), "--balance", "$400", "--date", "2026-01-31"]) == 0
     assert "matched" in capsys.readouterr().out.lower()
+
+
+@requires_hledger
+def test_cli_open_with_zero_balance(vault):
+    assert main(["open", "--vault", str(vault), "--date", "2026-01-01", "--balance", "0"]) == 0
+    assert main(["open", "--vault", str(vault), "--date", "2026-01-02", "--balance", "$0"]) == 1
+
+
+@requires_hledger
+def test_cli_reconcile_negative_matches_overdrawn(vault, capsys):
+    j = vault / "Ledger" / "house.journal"
+    assert main(["open", "--vault", str(vault), "--date", "2026-01-01", "--balance", "0"]) == 0
+    append_transactions(j, [Transaction(date(2026, 1, 5), "Power",
+                                        [Posting("expenses:house:utilities", Decimal("5.00")),
+                                         Posting(SHARED)])])
+    capsys.readouterr()
+    assert main(["reconcile", "--vault", str(vault), "--balance", "-5", "--date", "2026-01-31"]) == 0
+    out = capsys.readouterr().out.lower()
+    assert "matched" in out and "not matched" not in out
+    assert main(["reconcile", "--vault", str(vault), "--balance=-$5", "--date", "2026-02-01"]) == 0
+    out = capsys.readouterr().out.lower()
+    assert "matched" in out and "not matched" not in out
+    assert open_mismatches(vault) == []
+
+
+@requires_hledger
+def test_match_resolves_only_mismatches_on_or_before_it(vault):
+    _setup(vault)
+    reconcile(vault, Decimal("390"), date(2026, 1, 31))
+    reconcile(vault, Decimal("380"), date(2026, 2, 10))
+    reconcile(vault, Decimal("400"), date(2026, 2, 1))
+    assert open_mismatches(vault) == [
+        "- [ ] 2026-02-10 stated $380.00, ledger $400.00, difference -$20.00"]
+    text = (vault / "Ledger" / "mismatches.md").read_text()
+    assert "- [x] 2026-01-31 stated $390.00, ledger $400.00, difference -$10.00 resolved 2026-02-01" in text

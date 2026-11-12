@@ -85,16 +85,22 @@ def append_transactions(journal: Path, txns: list[Transaction]) -> None:
     and replace the original only if the check passes."""
     journal = Path(journal)
     new_text = "\n".join(render(t) for t in txns)
-    old_text = journal.read_text()
+    old_text = journal.read_text(encoding="utf-8")
     if old_text and not old_text.endswith("\n"):
         old_text += "\n"
     fd, tmp_name = tempfile.mkstemp(dir=journal.parent, prefix=".house-", suffix=".journal")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(old_text + "\n" + new_text)
+            f.flush()
+            os.fsync(f.fileno())  # data on disk before the rename makes it the journal
         shutil.copymode(journal, tmp)
-        run_hledger(tmp, "check", "accounts", "commodities")
+        try:
+            run_hledger(tmp, "check", "accounts", "commodities")
+        except JournalError as e:
+            # The operator only knows the real journal; never show them the temp name.
+            raise JournalError(str(e).replace(str(tmp), str(journal))) from None
         os.replace(tmp, journal)
     except BaseException:
         tmp.unlink(missing_ok=True)

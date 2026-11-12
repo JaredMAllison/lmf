@@ -76,3 +76,29 @@ def test_render_rejects_account_with_newline(vault):
     assert j.read_bytes() == before
     with pytest.raises(JournalError):
         balance(j, "assets:shared-checking\n")
+
+
+@requires_hledger
+def test_check_failure_names_real_journal_not_temp(vault):
+    j = _journal(vault)
+    bad = Transaction(date(2026, 1, 5), "x", [
+        Posting("assets:shared-checking", Decimal("1.00")),
+        Posting("equity:members:mallory", None),
+    ])
+    with pytest.raises(JournalError) as ei:
+        append_transactions(j, [bad])
+    assert ".house-" not in str(ei.value)
+    assert str(j) in str(ei.value)
+
+
+@requires_hledger
+def test_append_fsyncs_temp_before_replace(vault, monkeypatch):
+    # Spy, not mock: the real fsync and replace still run; we only record the order.
+    import os
+    calls = []
+    real_fsync, real_replace = os.fsync, os.replace
+    monkeypatch.setattr(os, "fsync", lambda fd: (calls.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(os, "replace", lambda a, b: (calls.append("replace"), real_replace(a, b))[1])
+    append_transactions(_journal(vault), [Transaction(date(2026, 1, 1), "Opening balance", [
+        Posting("assets:shared-checking", Decimal("1.00")), Posting("equity:opening")])])
+    assert calls[:2] == ["fsync", "replace"]

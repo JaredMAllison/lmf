@@ -5,6 +5,8 @@ from pathlib import Path
 
 import yaml
 
+from household.journal import ACCOUNT_RE
+
 MEMBER_RE = re.compile(r"^[a-z][a-z0-9-]*$")
 
 
@@ -25,7 +27,7 @@ def load_config(vault: Path) -> Config:
     if not path.is_file():
         raise ConfigError(f"missing {path}")
     try:
-        data = yaml.safe_load(path.read_text()) or {}
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as e:
         raise ConfigError(f"unreadable {path}: {e}") from e
     if not isinstance(data, dict):
@@ -50,9 +52,14 @@ def load_config(vault: Path) -> Config:
             raise ConfigError(f"invalid category name {c!r}: use lowercase letters, digits, hyphens")
     if len(set(categories)) != len(categories):
         raise ConfigError("duplicate category in categories")
+    shared = data.get("shared_account") or "assets:shared-checking"
+    # It is written into every journal entry, so it gets the journal's own account check.
+    if not isinstance(shared, str) or not ACCOUNT_RE.fullmatch(shared):
+        raise ConfigError(f"invalid shared_account {shared!r}: use lowercase segments "
+                          "separated by ':' (e.g. assets:shared-checking)")
     return Config(
         members=list(members),
         seat_holder=seat,
         categories=list(categories),
-        shared_account=data.get("shared_account") or "assets:shared-checking",
+        shared_account=shared,
     )

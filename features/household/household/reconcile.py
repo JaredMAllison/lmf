@@ -15,6 +15,7 @@ from household.journal import (Posting, Transaction, append_transactions, balanc
 
 DESCRIPTION = "Reconciled with bank"
 OPEN_RE = re.compile(r"- \[ \] .*")
+OPEN_DATE_RE = re.compile(r"- \[ \] (\d{4}-\d{2}-\d{2}) ")
 
 
 @dataclass
@@ -49,6 +50,19 @@ def _write_atomic(path: Path, lines: list[str]) -> None:
         raise
 
 
+def _resolved_by(line: str, on: date) -> bool:
+    """A match on `on` resolves only open mismatches dated on or before it. A later
+    mismatch is a newer disagreement, and an undated or garbled line stays open so the
+    flag is never hidden."""
+    m = OPEN_DATE_RE.match(line)
+    if not (OPEN_RE.fullmatch(line) and m):
+        return False
+    try:
+        return date.fromisoformat(m.group(1)) <= on
+    except ValueError:
+        return False
+
+
 def open_mismatches(vault: Path) -> list[str]:
     return [ln for ln in _read_lines(vault) if OPEN_RE.fullmatch(ln)]
 
@@ -67,10 +81,10 @@ def reconcile(vault: Path, stated: Decimal, on: date) -> ReconcileResult:
         append_transactions(j, [Transaction(on, DESCRIPTION, [
             Posting(cfg.shared_account, Decimal("0.00"), assertion=stated)])])
         lines = _read_lines(vault)
-        if any(OPEN_RE.fullmatch(ln) for ln in lines):
-            lines = [f"- [x]{ln[5:]} resolved {on.isoformat()}" if OPEN_RE.fullmatch(ln) else ln
-                     for ln in lines]
-            _write_atomic(_mismatch_file(vault), lines)
+        resolved = [f"- [x]{ln[5:]} resolved {on.isoformat()}" if _resolved_by(ln, on) else ln
+                    for ln in lines]
+        if resolved != lines:
+            _write_atomic(_mismatch_file(vault), resolved)
         return ReconcileResult(True, computed, stated)
     lines = _read_lines(vault)
     lines.append(f"- [ ] {on.isoformat()} stated {format_amount(stated)}, "

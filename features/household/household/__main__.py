@@ -11,7 +11,7 @@ from household.config import Config, ConfigError, load_config
 from household.forecast import expense_forecast
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                format_amount, has_transactions)
-from household.money import MoneyError, parse_amount, validate_text
+from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
@@ -43,7 +43,7 @@ def cmd_open(args) -> int:
     j = journal_path(args.vault)
     if has_transactions(j):
         raise JournalError("journal already has transactions; open can only run once")
-    amount = parse_amount(args.balance)
+    amount = parse_balance(args.balance)
     append_transactions(j, [Transaction(parse_date(args.date), "Opening balance", [
         Posting(cfg.shared_account, amount), Posting("equity:opening")])])
     print(f"opened with balance {amount}")
@@ -96,7 +96,7 @@ def cmd_pay(args) -> int:
 
 
 def cmd_reconcile(args) -> int:
-    stated = parse_amount(args.balance)
+    stated = parse_balance(args.balance)
     on = parse_date(args.date) if args.date else date.today()
     r = reconcile(Path(args.vault), stated, on)
     if r.matched:
@@ -133,7 +133,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("open", help="record the opening balance (once)")
     p.add_argument("--vault", default=".")
     p.add_argument("--date", required=True, help="YYYY-MM-DD")
-    p.add_argument("--balance", required=True)
+    p.add_argument("--balance", required=True,
+                   help="may be 0 or negative; write a negative as --balance=-$5")
     p.set_defaults(func=cmd_open)
     p = sub.add_parser("contribute", help="record money a member put into the shared account")
     p.add_argument("--vault", default=".")
@@ -153,7 +154,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_pay)
     p = sub.add_parser("reconcile", help="compare the bank's stated balance with the ledger")
     p.add_argument("--vault", default=".")
-    p.add_argument("--balance", required=True)
+    p.add_argument("--balance", required=True,
+                   help="may be 0 or negative; write a negative as --balance=-$5")
     p.add_argument("--date", help="YYYY-MM-DD (default: today)")
     p.set_defaults(func=cmd_reconcile)
     p = sub.add_parser("bulletin", help="print the house bulletin (--posted records it as sent)")

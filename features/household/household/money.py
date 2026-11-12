@@ -4,6 +4,8 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 
 AMOUNT_RE = re.compile(r"^\$?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$")
+# A stated balance may be zero or negative (an overdrawn account): -5, -$5, $-5, $0.
+BALANCE_RE = re.compile(r"^(-\$?|\$-?)?(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$")
 DATE_LIKE_RE = re.compile(r"^\d{4}[-/.]")
 MAX_TEXT = 80
 CENT = Decimal("0.01")
@@ -31,6 +33,23 @@ def parse_amount(text: str) -> Decimal:
     return value
 
 
+def parse_balance(text: str) -> Decimal:
+    """A bank balance: like parse_amount, but zero and negatives are allowed.
+    Used only for `open --balance` and `reconcile --balance`."""
+    raw = (text or "").strip()
+    if not BALANCE_RE.fullmatch(raw):
+        raise MoneyError(f"not a valid balance: {text!r}")
+    negative = "-" in raw
+    digits = raw.replace("$", "").replace("-", "").replace(",", "")
+    if "." in digits and len(digits.split(".")[1]) > 2:
+        raise MoneyError(f"more than 2 decimal places: {text!r}")
+    try:
+        value = Decimal(digits).quantize(CENT)
+    except InvalidOperation as e:
+        raise MoneyError(f"not a valid balance: {text!r}") from e
+    return -value if negative and value else value
+
+
 def has_control_char(text: str) -> bool:
     # Cc covers \n \r \t NUL; Zl/Zp are Unicode line/paragraph separators.
     return any(unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in text)
@@ -38,7 +57,7 @@ def has_control_char(text: str) -> bool:
 
 def validate_text(text: str, field: str) -> str:
     """Free text bound for the journal. hledger would read a newline, ';', '=', '|' or a
-    leading date as structure, so all are refused before any write."""
+    leading date, status mark or code as structure, so all are refused before any write."""
     value = (text or "").strip()
     if not value:
         raise MoneyError(f"{field} must not be empty")
@@ -50,4 +69,7 @@ def validate_text(text: str, field: str) -> str:
         raise MoneyError(f"{field} must not contain ';', '=' or '|'")
     if DATE_LIKE_RE.match(value):
         raise MoneyError(f"{field} must not start with a date")
+    if value[0] in "*!(":
+        # hledger reads a leading '*' or '!' as a status mark and '(...)' as a code.
+        raise MoneyError(f"{field} must not start with '*', '!' or '('")
     return value
