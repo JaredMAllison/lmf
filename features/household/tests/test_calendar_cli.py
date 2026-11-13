@@ -599,3 +599,20 @@ def test_failed_push_records_its_deletions(vdir_pair, monkeypatch, capsys):
     assert any("SUMMARY:Kept edit" in f.read_text() for f in remote_ics(vdir_pair.remote))
     assert main(["calendar", "sync", "--vault", v]) == 0
     assert not (vdir_pair.vault / "Events" / ".pulled-deletions.json").exists()
+
+
+def test_resolve_drops_its_kept_marker_entry(vdir_pair, capsys):
+    """R-2: a phone deletes a conflicted event (its marker entry is kept, I2), then the seat
+    resolves --keep note. If the re-written .ics is lost before the next sync, that must not
+    count as the calendar's deletion: no silent cancel of the event the seat kept."""
+    v = str(vdir_pair.vault)
+    note = make_conflict(vdir_pair)
+    remote_with(vdir_pair.remote, "Phone side").unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert main(["calendar", "resolve", "Note side", "--keep", "note", "--vault", v]) == 0
+    assert not (vdir_pair.vault / "Events" / ".pulled-deletions.json").exists()
+    next(f for f in local_ics(vdir_pair.vault) if "Note side" in f.read_text()).unlink()
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 1      # integrity refusal, not a cancel
+    assert "missing from Events/.ics" in capsys.readouterr().err
+    assert "status: cancelled" not in note.read_text()

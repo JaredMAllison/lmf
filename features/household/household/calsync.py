@@ -244,6 +244,22 @@ def clear_pulled(vault: Path, keep_uids=()) -> None:
         pass
 
 
+def forget_pulled(vault: Path, uid: str, name: str | None = None) -> None:
+    """Drop the marker entries for one event (by UID, or by its calendar file name). After a
+    resolve the seat's choice stands: a later loss of that event's .ics is a local loss, not
+    the calendar's deletion (R-2)."""
+    vault = Path(vault)
+    pulled = load_pulled(vault)
+    keep = [e for n, e in pulled.items() if e.get("uid") != uid and n != name]
+    if len(keep) == len(pulled):
+        return
+    if keep:
+        _atomic_write(vault / "Events" / PULLED_NAME,
+                      (json.dumps({"pulled": keep}, indent=2) + "\n").encode("utf-8"))
+    else:
+        clear_pulled(vault)
+
+
 LOCK_NAME = ".sync.lock"
 
 
@@ -635,3 +651,4 @@ def resolve(vault: Path, query: str, keep: Literal["note", "calendar"], tz: str)
     state[n.uid] = _entry(vault, note.path, note_fields(note), data, ipath)
     state[n.uid]["seq"] = max(state[n.uid]["seq"], _old_seq(old_entry))
     _save_state(vault, state)
+    forget_pulled(vault, n.uid, ipath.name)
