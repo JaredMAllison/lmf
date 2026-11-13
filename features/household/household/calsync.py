@@ -55,6 +55,8 @@ class SyncReport:
     # (title, uid) of events the calendar changed (or deleted) while our push ran: our .ics
     # write for them did not land, and the next run reconciles them (R2-17).
     changed_during_push: list = field(default_factory=list, repr=False)
+    # uid -> note title for every note reconcile read, so later messages can name events.
+    titles: dict = field(default_factory=dict, repr=False)
 
     def add(self, kind: str, event) -> None:
         getattr(self, kind).append(event.title)
@@ -282,7 +284,7 @@ def settle_push(report: SyncReport, pre_state: dict, before: dict, after: dict) 
     by_name = {(e.get("ics") or uid_safe(u) + ".ics"): u for u, e in entries.items()}
     changed = sorted(n for n in before if n in after and after[n] != before[n])
     vanished = sorted(n for n in before if n not in after)
-    titles = {u: t for pairs in report.pairs.values() for t, u in pairs}
+    titles = {**report.titles, **{u: t for pairs in report.pairs.values() for t, u in pairs}}
     for name in changed + vanished:
         uid = by_name.get(name)
         if uid is None:
@@ -472,6 +474,7 @@ def reconcile(vault: Path, tz: str, *, force: bool = False, save: bool = True) -
         blocked.update(u for u, e in state.items()
                        if e.get("ics") == path.name or uid_safe(u) + ".ics" == path.name)
 
+    report.titles = {ev.uid: ev.title for ev in note_list}
     notes: dict[str, Event] = {}
     for ev in note_list:
         if ev.uid in notes:

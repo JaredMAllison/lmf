@@ -410,7 +410,7 @@ def test_push_phase_phone_edit_becomes_conflict_not_overwrite(vdir_pair, monkeyp
     assert "SUMMARY:Phone edit" in remote_ics(vdir_pair.remote)[0].read_text()
 
 
-def test_push_phase_phone_delete_cancels_next_run(vdir_pair, monkeypatch):
+def test_push_phase_phone_delete_cancels_next_run(vdir_pair, monkeypatch, capsys):
     """Scenario B (I1): a phone deletes an event while our push runs. The next run must
     cancel the note normally, not refuse forever with restore advice."""
     v = str(vdir_pair.vault)
@@ -419,8 +419,10 @@ def test_push_phase_phone_delete_cancels_next_run(vdir_pair, monkeypatch):
     assert main(["calendar", "sync", "--vault", v]) == 0
     restore = during_push(monkeypatch,
                           lambda: remote_with(vdir_pair.remote, "Block party").unlink())
+    capsys.readouterr()
     assert main(["calendar", "sync", "--vault", v]) == 0
     restore()
+    assert "'Block party' was deleted on the calendar during the push" in capsys.readouterr().out
     assert main(["calendar", "sync", "--vault", v]) == 0
     assert main(["calendar", "sync", "--vault", v]) == 0
     notes = note_texts(vdir_pair.vault)
