@@ -191,6 +191,15 @@ def test_calendar_sop_exists_and_forbids_force_delete():
             assert "never" in line.lower(), f"--force-delete must only appear as a warning: {line!r}"
 
 
+def test_calendar_sop_states_restore_rule_without_overclaiming():
+    """M1: the SOP must not promise every old copy is caught (only what SEQUENCE or
+    LAST-MODIFIED reveals is), and must say what to do with no commit to restore from."""
+    sop = (FEATURE_ROOT / "template" / "SOPs" / "calendar.md").read_text()
+    assert "is never taken over the note" not in sop
+    assert "restore only from a commit made after the last sync" in sop
+    assert "No commit to restore from: stop the timer and ask the maintainer." in sop
+
+
 BLOCK_CALENDAR_LIBS = (
     "import sys\n"
     "sys.modules['icalendar'] = None\n"      # None in sys.modules makes `import` fail
