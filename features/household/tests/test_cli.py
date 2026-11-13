@@ -181,3 +181,11 @@ def test_journal_io_is_utf8_under_ascii_locale(vault):
     assert r.returncode == 0, r.stderr
     assert "Unicode" not in r.stderr + r.stdout
     assert "; Café\n" in j.read_text(encoding="utf-8")
+
+
+def test_calendar_sop_exists_and_forbids_force_delete():
+    sop = (FEATURE_ROOT / "template" / "SOPs" / "calendar.md").read_text()
+    assert "--force-delete" in sop
+    for line in sop.splitlines():
+        if "--force-delete" in line:
+            assert "never" in line.lower(), f"--force-delete must only appear as a warning: {line!r}"

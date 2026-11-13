@@ -402,3 +402,45 @@ def test_bulletin_window_includes_today_plus_days(vault):
     _event(vault, "Beyond", start=datetime(2026, 11, 27, 0, 0))
     out = render_bulletin(vault, TODAY)
     assert "Edge" in out and "Beyond" not in out
+
+
+# ---- last calendar-sync refusal (Plan 2, Task 6) ----
+import json  # noqa: E402
+
+
+def _log(vault, *records):
+    (vault / "Logs").mkdir(exist_ok=True)
+    with open(vault / "Logs" / "household.log", "a", encoding="utf-8") as f:
+        for command, status, message, ts in records:
+            f.write(json.dumps({"ts": ts, "command": command, "status": status,
+                                "message": message, "outcome": {}}) + "\n")
+
+
+@requires_hledger
+def test_bulletin_shows_last_refused_calendar_sync(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "refused", "5 of 8 known events vanished\nsecond line",
+                 "2026-11-12T09:15:02-08:00"))
+    out = render_bulletin(vault, TODAY)
+    assert "⚠️ Last calendar sync was refused at 2026-11-12 09:15: 5 of 8 known events vanished" in out
+    assert "second line" not in out
+
+
+@requires_hledger
+def test_bulletin_clears_refusal_after_good_sync(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "refused", "boom", "2026-11-12T09:15:02-08:00"),
+         ("calendar sync", "ok", "", "2026-11-12T09:30:02-08:00"))
+    assert "Last calendar sync" not in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_refusal_line_survives_a_damaged_log(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "error", "network down", "2026-11-12T09:15:02-08:00"))
+    with open(vault / "Logs" / "household.log", "a") as f:
+        f.write("not json\n")
+    assert "⚠️ Last calendar sync failed at 2026-11-12 09:15: network down" in render_bulletin(vault, TODAY)

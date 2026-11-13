@@ -4,6 +4,7 @@ It reports what was covered, never what is missing: no per-member balances, no s
 A member's name appears only as the payer of a bill ("paid by bob")."""
 import csv
 import io
+import json
 import os
 import re
 from dataclasses import dataclass
@@ -158,6 +159,30 @@ def _event_lines(vault: Path, today: date, days: int, tz: str) -> list[str]:
     return lines
 
 
+def _last_sync_problem(vault: Path) -> str | None:
+    """A flag line when the most recent `calendar sync` in the run log was refused or failed.
+    A later successful sync clears it. Unreadable log lines are skipped; never raises."""
+    try:
+        text = (Path(vault) / "Logs" / "household.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for raw in reversed(text.splitlines()):
+        try:
+            rec = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("command") != "calendar sync":
+            continue
+        if rec.get("status") not in ("refused", "error"):
+            return None
+        when = str(rec.get("ts", ""))[:16].replace("T", " ")
+        reason = str(rec.get("message", "")).strip().splitlines()[:1]
+        verb = "was refused" if rec["status"] == "refused" else "failed"
+        return (f"⚠️ Last calendar sync {verb} at {when}: "
+                f"{reason[0][:200] if reason else 'see Logs/household.log'}")
+    return None
+
+
 def _is_new(when: date, idx: int, last: Posted | None, today: date) -> bool:
     """Covered = not yet reported and not in the future. The last bulletin reported every
     transaction with date <= last.on and txnidx <= last.idx, so anything outside that box
@@ -213,6 +238,10 @@ def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
             flags.append(f"⚠️ Bank and ledger disagree by {diff} since {m.group(1)}")
         else:  # flagged, never hidden: an unreadable line still raises the flag
             flags.append("⚠️ Bank and ledger disagree (see Ledger/mismatches.md)")
+    if cfg.timezone:
+        problem = _last_sync_problem(vault)
+        if problem:
+            flags.append(problem)
     if flags:
         out += [""] + flags
     out += ["", f"Bills in the next {days} days:"]

@@ -4,7 +4,7 @@ A generic LMF feature: a plain-text household ledger for a shared *extension* va
 
 ## Install
 
-Python 3.12, PyYAML 6, pytest and hledger (`apt install hledger`).
+Python 3.12, PyYAML 6, pytest and hledger (`apt install hledger`). Calendar sync also needs `vdirsyncer`, `python3-icalendar` and, for Google, `python3-aiohttp-oauthlib` (see the template's `SETUP.md`).
 
 ## Use
 
@@ -27,6 +27,9 @@ Every command takes `--vault <path>` (default: current directory). Dates are `YY
 | `reconcile --balance A [--date D]` | compare the bank balance with the ledger |
 | `bulletin [--days 14] [--date D] [--posted]` | print the house bulletin |
 | `forecast [--months 3] [--date D]` | expense-only outlook; writes nothing |
+| `event add --title T --start S [--end E] [--location L] [--description D] [--rrule R]` | create an event note (`S` is `YYYY-MM-DD` for all day, or `YYYY-MM-DD HH:MM`) |
+| `calendar sync [--no-network] [--force]` | pull from the calendar via vdirsyncer, merge with the notes, push back |
+| `calendar resolve EVENT --keep note\|calendar` | settle an event that changed on both sides |
 
 Behaviours worth knowing:
 
@@ -40,6 +43,17 @@ Behaviours worth knowing:
 ## Run log
 
 Every command appends exactly one JSON line to `<vault>/Logs/household.log` (created on first use): `ts`, `run_id`, `command`, `args`, `status` (`ok`, `refused`, `error`), `exit_code`, `message` and a command-specific `outcome` (amounts, bill stem, reconcile figures, sync report with uids, and on a vdirsyncer failure the `phase`, exit code and last 2000 characters of its stderr). It is append-only and never rewritten. The bulletin text and credentials are never logged. Long values are clipped (args at 200 characters, messages and stderr at their last 2000). Ctrl-C (KeyboardInterrupt) is not logged. If the log cannot be written, the command prints a one-line warning on stderr and keeps its own exit code. Use it to answer "what ran, and what happened" when something went wrong; `grep '"status": "refused"' Logs/household.log` finds refusals.
+
+## Calendar
+
+Event notes in `Events/` are the source of truth; vdirsyncer mirrors `Events/.ics/` to a shared calendar (Google now, Nextcloud or any CalDAV later, by changing only `vdirsyncer.conf`). Phone edits flow back into the notes with no approval step. Setup, the systemd timer (`systemd/`), and housemate instructions are in `template/SETUP.md` and `template/HOUSEMATES-CALENDAR.md`; the procedure is `template/SOPs/calendar.md`.
+
+- **Refusals are protective.** Missing calendar files in `Events/.ics` stop the sync in every mode and `--force` never overrides it: restore the folder (e.g. `git checkout`). If more than half the known events (and more than 3) vanish from the calendar at once, the sync stops; confirm in the calendar app, then `calendar sync --force` only if the deletions are real. Never use vdirsyncer's own `--force-delete`. The timer never passes `--force`.
+- **A failed push** leaves the notes updated; the next sync retries, and phone edits made meanwhile come back as conflicts, not overwrites.
+- **Conflicts** (changed on both sides) are flagged in the bulletin; `calendar resolve EVENT --keep note|calendar` settles one. An assistant shows both versions and never picks.
+- **Deletions:** deleting an event on a phone marks the note `cancelled` and the calendar shows it cancelled; deleting an already-cancelled event on a phone is final. Nothing is ever deleted from the vault.
+- **Limits:** changing the time of a repeating event from the note side does not move one-off changes made on phones; the bulletin follows the note, so a phone's skipped dates (EXDATE) can still be listed; an all-day `end` is exclusive.
+- The bulletin adds `⚠️ Last calendar sync was refused at <time>: <reason>` (or `failed`) from the run log until a later sync succeeds.
 
 ## Adding a member or a category
 

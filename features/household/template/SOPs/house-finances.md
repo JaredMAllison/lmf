@@ -36,3 +36,5 @@ All commands are `python -m household <command> --vault <path>`, run as describe
 | `forecast` | `Skills/forecast.md` | expense-only outlook; writes nothing |
 
 Reconciliation transactions use the description `Reconciled with bank`. Bill transactions use the bill's `title` as the description and carry the comment `bill:<file stem>`.
+
+Events and the calendar are covered in `SOPs/calendar.md`.
