@@ -444,3 +444,83 @@ def test_bulletin_refusal_line_survives_a_damaged_log(vault):
     with open(vault / "Logs" / "household.log", "a") as f:
         f.write("not json\n")
     assert "⚠️ Last calendar sync failed at 2026-11-12 09:15: network down" in render_bulletin(vault, TODAY)
+
+
+def _rec(vault, **rec):
+    (vault / "Logs").mkdir(exist_ok=True)
+    rec.setdefault("command", "calendar sync")
+    rec.setdefault("outcome", {})
+    rec.setdefault("message", "")
+    with open(vault / "Logs" / "household.log", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+NOW = datetime.fromisoformat("2026-11-12T10:00:00-08:00")
+
+
+@requires_hledger
+def test_no_network_success_keeps_network_failure_flag(vault):
+    """T6a: a --no-network run never reached the calendar, so it cannot clear the warning."""
+    _seed(vault)
+    _tz(vault)
+    _rec(vault, status="error", message="network down", ts="2026-11-12T09:15:02-08:00",
+         args={"no_network": False})
+    _rec(vault, status="ok", ts="2026-11-12T09:20:02-08:00", args={"no_network": True})
+    assert "⚠️ Last calendar sync failed at 2026-11-12 09:15: network down" in \
+        render_bulletin(vault, TODAY, now=NOW)
+
+
+@requires_hledger
+def test_sync_problem_shows_phase_exit_code_and_error_line(vault):
+    """The first line of a vdirsyncer failure is 'Syncing household', which says nothing;
+    show the step, the exit code and the last informative error line instead."""
+    _seed(vault)
+    _tz(vault)
+    msg = ("vdirsyncer sync failed: Syncing household\nCopying (updating) item x to remote\n"
+           "error: Unknown error occurred for household: 401 Unauthorized\n"
+           "error: Use `-vdebug` to see the full traceback.\nerror: 1 out of 1 tasks failed.")
+    _rec(vault, status="error", message=msg, ts="2026-11-12T09:15:02-08:00",
+         args={"no_network": False}, outcome={"phase": "push", "vdirsyncer_exit_code": 1})
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert ("⚠️ Last calendar sync failed at 2026-11-12 09:15 (push, vdirsyncer exit 1): "
+            "error: Unknown error occurred for household: 401 Unauthorized") in out
+
+
+def _calendar_configured(vault):
+    p = vault / "household.yaml"
+    p.write_text(p.read_text() + "timezone: America/Los_Angeles\n"
+                 "vdirsyncer_config: vdirsyncer.conf\n")
+
+
+@requires_hledger
+def test_stale_calendar_sync_is_flagged(vault):
+    """A stopped timer is silent; the bulletin is where someone will notice."""
+    _seed(vault)
+    _calendar_configured(vault)
+    _rec(vault, status="ok", ts="2026-11-12T07:30:00-08:00", args={"no_network": False})
+    _rec(vault, status="ok", ts="2026-11-12T09:50:00-08:00", args={"no_network": True})
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert "⚠️ Calendar last synced 2026-11-12 07:30 (timer may be stopped)" in out
+
+
+@requires_hledger
+def test_recent_calendar_sync_not_flagged_stale(vault):
+    _seed(vault)
+    _calendar_configured(vault)
+    _rec(vault, status="ok", ts="2026-11-12T08:30:00-08:00", args={"no_network": False})
+    assert "Calendar last synced" not in render_bulletin(vault, TODAY, now=NOW)
+
+
+@requires_hledger
+def test_never_synced_calendar_is_flagged(vault):
+    _seed(vault)
+    _calendar_configured(vault)
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert "⚠️ Calendar has never synced (timer may be stopped)" in out
+
+
+@requires_hledger
+def test_no_stale_flag_without_calendar_config(vault):
+    _seed(vault)
+    _tz(vault)
+    assert "synced" not in render_bulletin(vault, TODAY, now=NOW)

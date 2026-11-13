@@ -165,13 +165,20 @@ def _event_lines(vault: Path, today: date, days: int, tz: str) -> list[str]:
     return lines
 
 
-def _last_sync_problem(vault: Path) -> str | None:
-    """A flag line when the most recent `calendar sync` in the run log was refused or failed.
-    A later successful sync clears it. Unreadable log lines are skipped; never raises."""
+SYNC_STALE_AFTER = timedelta(hours=2)
+# vdirsyncer's closing "error:" lines say nothing about the cause; skip them
+_BOILERPLATE = ("-vdebug", "--verbosity", "tasks failed")
+
+
+def _sync_records(vault: Path) -> list[dict]:
+    """`calendar sync` records from the run log, newest first. --no-network runs are left
+    out: they never reach the calendar, so they can neither show nor clear a network
+    problem. Unreadable lines are skipped; never raises."""
     try:
         text = (Path(vault) / "Logs" / "household.log").read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
+        return []
+    out = []
     for raw in reversed(text.splitlines()):
         try:
             rec = json.loads(raw)
@@ -179,14 +186,54 @@ def _last_sync_problem(vault: Path) -> str | None:
             continue
         if not isinstance(rec, dict) or rec.get("command") != "calendar sync":
             continue
-        if rec.get("status") not in ("refused", "error"):
-            return None
-        when = str(rec.get("ts", ""))[:16].replace("T", " ")
-        reason = str(rec.get("message", "")).strip().splitlines()[:1]
-        verb = "was refused" if rec["status"] == "refused" else "failed"
-        return (f"⚠️ Last calendar sync {verb} at {when}: "
-                f"{reason[0][:200] if reason else 'see Logs/household.log'}")
-    return None
+        args = rec.get("args")
+        if isinstance(args, dict) and args.get("no_network"):
+            continue
+        out.append(rec)
+    return out
+
+
+def _when(rec: dict) -> str:
+    return str(rec.get("ts", ""))[:16].replace("T", " ")
+
+
+def _reason(message: str) -> str:
+    """The last informative `error:` line, else the first line."""
+    lines = [ln.strip() for ln in message.splitlines() if ln.strip()]
+    errors = [ln for ln in lines if ln.lower().startswith("error:")
+              and not any(b in ln for b in _BOILERPLATE)]
+    return (errors[-1] if errors else lines[0] if lines else "see Logs/household.log")[:200]
+
+
+def _last_sync_problem(records: list[dict]) -> str | None:
+    """A flag line when the most recent networked `calendar sync` was refused or failed.
+    A later successful one clears it."""
+    if not records or records[0].get("status") not in ("refused", "error"):
+        return None
+    rec = records[0]
+    outcome = rec.get("outcome") if isinstance(rec.get("outcome"), dict) else {}
+    phase, code = outcome.get("phase"), outcome.get("vdirsyncer_exit_code")
+    detail = ""
+    if phase:
+        detail = f" ({phase}" + (f", vdirsyncer exit {code}" if code is not None else "") + ")"
+    verb = "was refused" if rec["status"] == "refused" else "failed"
+    return (f"⚠️ Last calendar sync {verb} at {_when(rec)}{detail}: "
+            f"{_reason(str(rec.get('message', '')))}")
+
+
+def _stale_sync(records: list[dict], now: datetime, configured: bool) -> str | None:
+    """A flag when no networked sync has succeeded for SYNC_STALE_AFTER (the timer may have
+    stopped), or none ever has on a vault with a calendar configured."""
+    last = next((r for r in records if r.get("status") == "ok"), None)
+    if last is None:
+        return "⚠️ Calendar has never synced (timer may be stopped)" if configured else None
+    try:
+        age = now - datetime.fromisoformat(str(last.get("ts")))
+    except (ValueError, TypeError):    # unparseable or naive timestamp: say nothing
+        return None
+    if age <= SYNC_STALE_AFTER:
+        return None
+    return f"⚠️ Calendar last synced {_when(last)} (timer may be stopped)"
 
 
 def _is_new(when: date, idx: int, last: Posted | None, today: date) -> bool:
@@ -229,8 +276,11 @@ def _covered(vault: Path, last: Posted | None, today: date, shared_account: str)
     return [text for _, text in sorted(lines, key=lambda t: t[0])]
 
 
-def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
+def render_bulletin(vault: Path, today: date, days: int = 14,
+                    now: datetime | None = None) -> str:
+    """now: the current time, for the calendar staleness check (default: the clock)."""
     cfg = load_config(vault)
+    now = now or datetime.now().astimezone()
     j = _journal(vault)
     out = [f"House bulletin — {_long_date(today)}", ""]
     rec = last_reconciled(vault)
@@ -245,9 +295,9 @@ def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
         else:  # flagged, never hidden: an unreadable line still raises the flag
             flags.append("⚠️ Bank and ledger disagree (see Ledger/mismatches.md)")
     if cfg.timezone:
-        problem = _last_sync_problem(vault)
-        if problem:
-            flags.append(problem)
+        records = _sync_records(vault)
+        flags += [f for f in (_last_sync_problem(records),
+                              _stale_sync(records, now, bool(cfg.vdirsyncer_config))) if f]
     if flags:
         out += [""] + flags
     out += ["", f"Bills in the next {days} days:"]
