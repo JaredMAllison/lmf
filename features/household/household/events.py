@@ -11,8 +11,9 @@ import tempfile
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import yaml
 from dateutil.rrule import rrulestr
@@ -160,13 +161,30 @@ def validate_event_text(value: str, field: str, *, multiline: bool = False,
     return text
 
 
+_UTC_UNTIL = re.compile(r"(UNTIL=)(\d{8}T\d{6})Z", re.IGNORECASE)
+
+
+def parse_rrule(rrule: str, start, tz: str | None = None):
+    """Parse an RRULE against a naive local start. Phone calendars send UNTIL in UTC
+    ("...Z"), which dateutil refuses beside a naive dtstart; convert it to local naive
+    time in `tz` (UTC wall time when tz is unknown, which only matters for validation)."""
+    dtstart = start if isinstance(start, datetime) else datetime.combine(start, datetime.min.time())
+
+    def local(m):
+        utc = datetime.strptime(m.group(2), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        if tz:
+            utc = utc.astimezone(ZoneInfo(tz))
+        return m.group(1) + utc.strftime("%Y%m%dT%H%M%S")
+
+    return rrulestr(_UTC_UNTIL.sub(local, rrule), dtstart=dtstart)
+
+
 def check_rrule(rrule: str, start, path) -> None:
     """Reject an RRULE dateutil cannot parse against this start."""
     if not rrule:
         return
-    dtstart = start if isinstance(start, datetime) else datetime.combine(start, datetime.min.time())
     try:
-        rrulestr(rrule, dtstart=dtstart)
+        parse_rrule(rrule, start)
     except (ValueError, TypeError, KeyError) as e:
         raise EventError(f"{path}: invalid rrule {rrule!r}: {e}") from e
 

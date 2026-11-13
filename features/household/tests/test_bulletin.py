@@ -301,14 +301,6 @@ def test_bulletin_expands_weekly_rrule(vault):
 
 
 @requires_hledger
-def test_bulletin_caps_pathological_rrule(vault):
-    _seed(vault)
-    _tz(vault)
-    _event(vault, "Spam", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=SECONDLY")
-    assert render_bulletin(vault, TODAY).count("· Spam") == 100
-
-
-@requires_hledger
 def test_bulletin_flags_conflict(vault):
     _seed(vault)
     _tz(vault)
@@ -347,7 +339,7 @@ def test_bulletin_bad_rrule_lists_base_and_warns(vault, monkeypatch):
 
     def boom(*a, **k):
         raise ValueError("nope")
-    monkeypatch.setattr("household.bulletin.rrulestr", boom)
+    monkeypatch.setattr("household.bulletin.parse_rrule", boom)
     out = render_bulletin(vault, TODAY)
     assert "Nov 13 · Odd" in out
     assert "⚠️ Could not read the repeat rule on Odd" in out
@@ -359,3 +351,54 @@ def test_bulletin_without_timezone_unchanged(vault):
     _event(vault, "Block party")
     out = render_bulletin(vault, TODAY)
     assert "Events in the next" not in out and "Block party" not in out
+
+
+@requires_hledger
+def test_bulletin_expands_until_utc_rule(vault):
+    _seed(vault)
+    _tz(vault)
+    # 07:59:59Z Nov 20 is 23:59:59 PST Nov 19, so the Nov 19 7 pm occurrence is the last
+    _event(vault, "Weekly", start=datetime(2026, 11, 12, 19, 0),
+           rrule="FREQ=WEEKLY;UNTIL=20261120T075959Z")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Weekly") == 2
+    assert "⚠️" not in out
+
+
+@requires_hledger
+def test_bulletin_caps_pathological_rrule_with_flag(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Spam", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=SECONDLY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Spam") == 16
+    assert "⚠️ Showing the first 16 of Spam" in out
+
+
+@requires_hledger
+def test_bulletin_daily_rule_fits_cap_without_flag(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Daily", start=date(2026, 11, 12), rrule="FREQ=DAILY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Daily") == 15 and "Showing the first" not in out
+
+
+@requires_hledger
+def test_bulletin_weekly_stays_7pm_across_dst(vault):
+    _seed(vault)
+    _tz(vault)
+    # DST ended Nov 1 2026; wall-clock time must not shift
+    _event(vault, "Dinner", start=datetime(2026, 10, 25, 19, 0), rrule="FREQ=WEEKLY")
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 15 7:00 pm · Dinner" in out and "Nov 22 7:00 pm · Dinner" in out
+
+
+@requires_hledger
+def test_bulletin_window_includes_today_plus_days(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Edge", start=datetime(2026, 11, 26, 23, 30))
+    _event(vault, "Beyond", start=datetime(2026, 11, 27, 0, 0))
+    out = render_bulletin(vault, TODAY)
+    assert "Edge" in out and "Beyond" not in out

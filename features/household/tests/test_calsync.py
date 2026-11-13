@@ -463,3 +463,15 @@ def test_purged_cancelled_events_do_not_trip_guard(vault):
         ics_path(vault, f"c{k}@household").unlink()
     r = sync(vault)
     assert r.cancelled == []
+
+
+def test_phone_until_utc_rrule_loads_and_syncs(vault):
+    rule = "FREQ=WEEKLY;UNTIL=20261201T075959Z"
+    add_note(vault, rrule=rule, start=datetime(2026, 11, 12, 19, 0), end=None)
+    assert [e.rrule for e in load_events(vault)] == [rule]
+    sync(vault)
+    ics = ics_path(vault).read_bytes()
+    assert b"UNTIL=20261201T075959Z" in ics
+    r = sync(vault)  # second pass: the rule round-trips untouched, nothing to do
+    assert load_events(vault)[0].rrule == rule
+    assert not getattr(r, "errors", [])

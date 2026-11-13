@@ -8,14 +8,14 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from itertools import takewhile
 from decimal import Decimal
 from pathlib import Path
-
-from dateutil.rrule import rrulestr
 
 from household.bills import load_bills
 from household.calsync import load_notes_tolerant
 from household.config import load_config
+from household.events import parse_rrule
 from household.journal import balance, format_amount, run_hledger
 from household.reconcile import last_reconciled, open_mismatches
 
@@ -103,7 +103,6 @@ def _short_date(d: date) -> str:
     return f"{MONTHS[d.month - 1][:3]} {d.day}"
 
 
-MAX_OCCURRENCES = 100  # per event; a pathological rule (FREQ=SECONDLY) must not hang the bulletin
 
 
 def _clock(dt: datetime) -> str:
@@ -111,11 +110,12 @@ def _clock(dt: datetime) -> str:
     return f"{hour}:{dt.minute:02d} {'am' if dt.hour < 12 else 'pm'}"
 
 
-def _event_lines(vault: Path, today: date, days: int) -> list[str]:
+def _event_lines(vault: Path, today: date, days: int, tz: str) -> list[str]:
     """Events section body plus conflict/unreadable flags. Follows the note, never the .ics."""
     events, errors = load_notes_tolerant(vault)
     lo = datetime.combine(today, time.min)
     hi = datetime.combine(today + timedelta(days=days), time.max)
+    cap = days + 2  # per event: one a day plus slack; a pathological rule must not hang us
     found, warnings = [], []
     for ev in events:
         if ev.status != "confirmed":
@@ -124,8 +124,13 @@ def _event_lines(vault: Path, today: date, days: int) -> list[str]:
         starts = [start]
         if ev.rrule:
             try:
-                starts = rrulestr(ev.rrule, dtstart=start).between(lo, hi, inc=True)[:MAX_OCCURRENCES]
-            except (ValueError, TypeError, KeyError, OverflowError):
+                rule = parse_rrule(ev.rrule, ev.start, tz)
+                # lazy: xafter yields in order, so stop at the first occurrence past hi
+                got = list(takewhile(lambda s: s <= hi, rule.xafter(lo, count=cap + 1, inc=True)))
+                if len(got) > cap:
+                    warnings.append(f"⚠️ Showing the first {cap} of {ev.title}")
+                starts = got[:cap]
+            except Exception:  # one odd note must never break the bulletin
                 warnings.append(f"⚠️ Could not read the repeat rule on {ev.title}")
                 starts = [start]
         for s in starts:
@@ -135,7 +140,7 @@ def _event_lines(vault: Path, today: date, days: int) -> list[str]:
                 running = end > lo
             if not (lo <= s <= hi or running):
                 continue
-            text = f"{_short_date(s.date())}"
+            text = _short_date(s.date())
             if not ev.all_day:
                 text += f" {_clock(s)}"
             text += f" · {ev.title}"
@@ -218,7 +223,7 @@ def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
     out += [f"{_short_date(b.goal_date)} · {b.title} · {format_amount(b.amount)}" for b in due] \
         or ["No bills due."]
     if cfg.timezone:
-        out += ["", f"Events in the next {days} days:"] + _event_lines(vault, today, days)
+        out += ["", f"Events in the next {days} days:"] + _event_lines(vault, today, days, cfg.timezone)
     out += ["", "Covered since last bulletin:"]
     out += _covered(vault, last_posted(vault), today, cfg.shared_account) or ["Nothing new."]
     return "\n".join(out) + "\n"
