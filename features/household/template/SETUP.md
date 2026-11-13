@@ -57,6 +57,8 @@ cd <lmf>/features/household && python3 -m household calendar sync --vault <vault
 
 Add an event from a phone, sync, and look for the new note in `Events/`. Add one with `event add`, sync, and look for it on the phone.
 
+Verify at setup that the calendar never lowers an event's `SEQUENCE` (the revision number in its `.ics`). The sync treats a calendar copy with a lower `SEQUENCE` than the last synced one as a stale copy and flags a conflict instead of taking it. To check: change an event's time in its note and sync; then change only its title on a phone and sync again. The note should take the new title with no conflict, and the `SEQUENCE:` line in its `Events/.ics` file should not have gone down. If a conflict appears there, the calendar lowers `SEQUENCE`: every phone edit would come back as a conflict, so stop and report it before relying on the timer.
+
 ### 5. Run it every 15 minutes (systemd user units)
 
 ```
@@ -64,7 +66,7 @@ mkdir -p ~/.config/systemd/user
 cp <lmf>/features/household/systemd/household-calendar-sync.* ~/.config/systemd/user/
 ```
 
-Edit `household-calendar-sync.service` and replace `<lmf>` and `<vault>` with absolute paths. The unit runs the same command as above from the feature directory (`WorkingDirectory=`). Then:
+Edit `household-calendar-sync.service` and replace `<lmf>` and `<vault>` with absolute paths. The unit runs the same command as above from the feature directory (`WorkingDirectory=`). Point `<lmf>` at a dedicated LMF checkout or worktree kept on `main`, not at a checkout someone develops in: the timer runs whatever code is checked out there, every 15 minutes, against the real calendar. Then:
 
 ```
 systemctl --user daemon-reload
@@ -72,15 +74,23 @@ systemctl --user enable --now household-calendar-sync.timer
 systemctl --user list-timers household-calendar-sync.timer
 ```
 
-`Persistent=true` makes a run missed while the machine was off happen at the next start. The unit never passes `--force`, so a refusal stops that run and waits for a person. A refused or failed run is visible in two places: a line in `Logs/household.log` (`journalctl --user -u household-calendar-sync.service` shows the same text), and a `⚠️ Last calendar sync was refused at <time>: <reason>` line in the bulletin until a later sync succeeds. If you want it to survive logging out, run `loginctl enable-linger $USER` once.
+`Persistent=true` makes a run missed while the machine was off happen at the next start. The unit never passes `--force`, so a refusal stops that run and waits for a person. A refused or failed run is visible in two places: a line in `Logs/household.log` (`journalctl --user -u household-calendar-sync.service` shows the same text), and a `⚠️ Last calendar sync was refused at <time>: <reason>` line in the bulletin until a later sync succeeds. If you want it to survive logging out, run `loginctl enable-linger $USER` once. The bulletin also shows `⚠️ Calendar last synced <time> (timer may be stopped)` when no networked sync has succeeded for 2 hours (or `⚠️ Calendar has never synced` on a configured vault that never synced).
+
+After a reboot the login keyring stays locked until someone logs in to the desktop session. Until then `secret-tool` cannot hand vdirsyncer the Google secrets, so every run fails; it shows in `Logs/household.log` and in the bulletin. Logging in unlocks it; the next run catches up. `enable-linger` keeps the timer running but does not unlock the keyring.
 
 ### 6. What to do when it refuses
 
 Refusals are protective. The short version (the full table is in `SOPs/calendar.md`):
 
-- **Calendar files missing from `Events/.ics`:** restore the folder, e.g. `git checkout -- Events/.ics`. `--force` does not override this.
+- **Calendar files missing from `Events/.ics`:** restore the folder from a commit made after the last successful sync, e.g. `git checkout <commit> -- Events/.ics`. From an older commit, expect conflicts: ask the seat holder to resolve each one. Never delete `Events/.sync-state.json`. `--force` does not override this.
 - **More than half the events vanished at once:** confirm in the calendar app; run `calendar sync --force` only if the deletions are real.
 - **vdirsyncer says a storage was "completely emptied":** stop and investigate. Never use vdirsyncer's own `--force-delete`.
+
+### Git
+
+The vault may be committed to git, `Events/.ics` included; commit after a sync, so a restore point is never older than the calendar. `template/.gitignore` keeps three files out: `Events/.sync-state.json`, `Events/.pulled-deletions.json` and `Events/.sync.lock`. They are this machine's bookkeeping of the last sync, not data. A missing state file never overwrites anything (every event that differs becomes a conflict to resolve), but an old one restored from git would lower the floor that catches stale calendar copies, so they are never committed and never restored. Do not delete `Events/.sync-state.json` by hand either.
+
+Restoring `Events/.ics` from git: use a commit made after the last successful sync. A copy older than that is caught where its `SEQUENCE` shows it and comes back as conflicts; the seat holder resolves each one, usually `--keep note`. Never resolve them by deleting the state file.
 
 ### Nextcloud (or any CalDAV server) instead of Google
 

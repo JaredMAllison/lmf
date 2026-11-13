@@ -1,5 +1,6 @@
 # User unit. Copy to ~/.config/systemd/user/ and replace the two placeholders:
-#   <lmf>   where the LMF repository was cloned
+#   <lmf>   a dedicated LMF checkout or worktree kept on main (not a development checkout:
+#           the timer runs whatever code is checked out there against the real calendar)
 #   <vault> this household vault's folder (absolute path)
 # Never add --force here: a refusal is meant to stop the timer and wait for a person.
 [Unit]

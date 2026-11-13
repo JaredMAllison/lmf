@@ -221,3 +221,13 @@ def test_money_commands_work_without_calendar_libraries(vault):
                                   "--vault", v)
     assert r.returncode != 0 and ("icalendar" in r.stderr or "dateutil" in r.stderr)
 
+
+def test_template_gitignore_keeps_machine_state_out_of_git(tmp_path):
+    """I4: the sync state and pulled-deletions marker are machine-local bookkeeping."""
+    lines = (FEATURE_ROOT / "template" / ".gitignore").read_text().splitlines()
+    for name in ("Events/.sync-state.json", "Events/.pulled-deletions.json",
+                 "Events/.sync.lock"):
+        assert name in lines
+    from household.__main__ import main
+    assert main(["init", "--vault", str(tmp_path / "v")]) == 0
+    assert (tmp_path / "v" / ".gitignore").is_file()
