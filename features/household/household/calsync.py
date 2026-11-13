@@ -25,7 +25,7 @@ from typing import Literal
 
 from .errors import CalSyncError, EventError, MassVanishError  # noqa: F401  (re-exported)
 from .events import Event, _parse, write_event
-from .ics import IcsError, event_to_ics, ics_to_fields, master_sequence
+from .ics import IcsError, event_to_ics, ics_to_fields, master_last_modified, master_sequence
 
 SYNCED = ("uid", "title", "start", "end", "all_day", "location", "description",
           "rrule", "status")
@@ -69,6 +69,7 @@ class _Ics:
     data: bytes
     fields: dict
     seq: int = 0          # the master's SEQUENCE: tells a stale copy from a newer one
+    lm: str | None = None  # the master's LAST-MODIFIED (UTC ISO): the tie-break (R2-19)
 
 
 # ---------- small pure helpers ----------
@@ -183,6 +184,15 @@ def seq_of(data: bytes) -> int:
     text = data.replace(b"\r\n ", b"").replace(b"\n ", b"").decode("utf-8", "replace")
     m = re.search(r"^SEQUENCE:\s*(\d+)", text, re.M)
     return int(m.group(1)) if m else 0
+
+
+def lm_of(data: bytes) -> str | None:
+    """LAST-MODIFIED of the master VEVENT as a UTC ISO string, or None if absent/unreadable."""
+    try:
+        value = master_last_modified(data)
+    except IcsError:
+        return None
+    return value.isoformat() if value else None
 
 
 PULLED_NAME = ".pulled-deletions.json"
@@ -418,7 +428,7 @@ def _load_ics(vault: Path, tz: str, known: int = 0):
             fields = ics_to_fields(data, tz)
             if not fields["uid"].strip():
                 raise IcsError("event has no UID")
-            found.append(_Ics(p, data, fields, seq_of(data)))
+            found.append(_Ics(p, data, fields, seq_of(data), lm_of(data)))
         except (IcsError, OSError) as e:
             errors.append((p, str(e)))
     return found, errors
@@ -455,6 +465,23 @@ def _synced_seq(old: dict) -> int:
     return seq if isinstance(seq, int) and not isinstance(seq, bool) else _old_seq(old)
 
 
+def _stale_reason(i: _Ics, old: dict) -> str | None:
+    """Why the calendar copy is older than the last synced one, or None if it is not (R2-18,
+    R2-19). A lower SEQUENCE is stale. With SEQUENCE tied, an earlier LAST-MODIFIED is stale,
+    but only when both sides have one: absent data never raises a conflict."""
+    floor = _synced_seq(old)
+    if i.seq < floor:
+        return f"SEQUENCE {i.seq} < {floor}"
+    synced_lm = old.get("synced_lm")
+    if i.seq == floor and isinstance(synced_lm, str) and i.lm:
+        try:
+            if datetime.fromisoformat(i.lm) < datetime.fromisoformat(synced_lm):
+                return f"LAST-MODIFIED {i.lm} < {synced_lm}"
+        except ValueError:
+            return None
+    return None
+
+
 def _rel(vault: Path, path: Path) -> str:
     return path.relative_to(vault).as_posix()
 
@@ -464,7 +491,7 @@ def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes,
     seq = seq_of(ics_bytes)
     return {"note": _rel(vault, note_path), "note_hash": note_hash(fields),
             "ics_hash": sha(ics_bytes), "ics": ics_path.name, "seq": seq,
-            "synced_seq": seq}
+            "synced_seq": seq, "synced_lm": lm_of(ics_bytes)}
 
 
 # ---------- reconcile ----------
@@ -600,14 +627,14 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         data, ipath = _write_ics(vault, n, tz, i, _old_seq(old))
         report.add("ics_written", n)
         return _entry(vault, n.path, nf, data, ipath)
-    if ics_changed and nf != if_ and i.seq < _synced_seq(old):
-        # R2-18: older than what we last wrote, so a stale copy (a git restore, an old
-        # backup), not an edit. Never let it silently win: keep both, as a conflict.
+    stale = _stale_reason(i, old) if ics_changed and nf != if_ else None
+    if stale:
+        # R2-18/R2-19: older than the last synced copy, so a stale copy (a git restore, an
+        # old backup), not an edit. Never let it silently win: keep both, as a conflict.
         write_event(vault, replace(n, sync_conflict=True))
         report.add("conflicts", n)
-        report.warnings.append(f"the calendar copy of {n.title!r} is older than the last "
-                               f"synced one (SEQUENCE {i.seq} < "
-                               f"{_synced_seq(old)}); kept the note, flagged as a conflict")
+        report.warnings.append(f"the calendar copy of {n.title!r} is an older copy than the "
+                               f"last sync ({stale}); kept the note, flagged as a conflict")
         return old
     if ics_changed and nf != if_:
         n = _parse(write_event(vault, _event_from(i.fields, n.path)))

@@ -57,7 +57,7 @@ cd <lmf>/features/household && python3 -m household calendar sync --vault <vault
 
 Add an event from a phone, sync, and look for the new note in `Events/`. Add one with `event add`, sync, and look for it on the phone.
 
-Verify at setup that the calendar never lowers an event's `SEQUENCE` (the revision number in its `.ics`). The sync treats a calendar copy with a lower `SEQUENCE` than the last synced one as a stale copy and flags a conflict instead of taking it. To check: change an event's time in its note and sync; then change only its title on a phone and sync again. The note should take the new title with no conflict, and the `SEQUENCE:` line in its `Events/.ics` file should not have gone down. If a conflict appears there, the calendar lowers `SEQUENCE`: every phone edit would come back as a conflict, so stop and report it before relying on the timer.
+Verify at setup that the calendar never lowers an event's `SEQUENCE` (the revision number in its `.ics`) and never moves its `LAST-MODIFIED` backwards. The sync treats a calendar copy as a stale copy, and flags a conflict instead of taking it, when its `SEQUENCE` is lower than the last synced one, or when `SEQUENCE` is the same and its `LAST-MODIFIED` is earlier than the last synced one. How Google stamps `LAST-MODIFIED` on phone edits is not verified yet. To check: change an event's time in its note and sync; note the `SEQUENCE:` and `LAST-MODIFIED:` lines in its `Events/.ics` file; then change only its title on a phone and sync again. The note should take the new title with no conflict, `SEQUENCE:` should not have gone down, and `LAST-MODIFIED:` should be later than before (or absent). If a conflict appears there, the calendar lowers `SEQUENCE` or `LAST-MODIFIED`: phone edits would come back as conflicts, so stop and report it before relying on the timer. If `LAST-MODIFIED` is missing or unchanged, report that too: the stale-copy check then rests on `SEQUENCE` alone, and a title-only phone edit restored from an old copy would not be caught.
 
 ### 5. Run it every 15 minutes (systemd user units)
 
@@ -90,7 +90,7 @@ Refusals are protective. The short version (the full table is in `SOPs/calendar.
 
 The vault may be committed to git, `Events/.ics` included; commit after a sync, so a restore point is never older than the calendar. `template/.gitignore` keeps three files out: `Events/.sync-state.json`, `Events/.pulled-deletions.json` and `Events/.sync.lock`. They are this machine's bookkeeping of the last sync, not data. A missing state file never overwrites anything (every event that differs becomes a conflict to resolve), but an old one restored from git would lower the floor that catches stale calendar copies, so they are never committed and never restored. Do not delete `Events/.sync-state.json` by hand either.
 
-Restoring `Events/.ics` from git: use a commit made after the last successful sync. A copy older than that is caught where its `SEQUENCE` shows it and comes back as conflicts; the seat holder resolves each one, usually `--keep note`. Never resolve them by deleting the state file.
+Restoring `Events/.ics` from git: use a commit made after the last successful sync. A copy older than that is caught where its `SEQUENCE` or `LAST-MODIFIED` shows it and comes back as conflicts; the seat holder resolves each one, usually `--keep note`. Never resolve them by deleting the state file.
 
 ### Nextcloud (or any CalDAV server) instead of Google
 

@@ -96,6 +96,18 @@ def _sequence(comp) -> int:
         return 0
 
 
+def master_last_modified(data: bytes) -> datetime | None:
+    """LAST-MODIFIED of the master VEVENT in UTC, or None when absent or unreadable (RFC 5545
+    requires UTC; a floating value is taken as UTC)."""
+    prop = _master(_parse(data)).get("LAST-MODIFIED")
+    value = getattr(prop, "dt", None)
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def master_sequence(data: bytes) -> int:
     """SEQUENCE of the master VEVENT (not of an override that may come first in the file)."""
     return _sequence(_master(_parse(data)))

@@ -475,3 +475,75 @@ def test_phone_until_utc_rrule_loads_and_syncs(vault):
     r = sync(vault)  # second pass: the rule round-trips untouched, nothing to do
     assert load_events(vault)[0].rrule == rule
     assert not getattr(r, "errors", [])
+
+
+# ---- R-3 (ruling R2-19): LAST-MODIFIED tie-break for SEQUENCE-preserving stale copies ----
+
+def _set_lm(path, stamp):
+    """Set (or with stamp=None remove) every LAST-MODIFIED line, as a phone or a hand edit
+    might; SEQUENCE is left alone."""
+    text = path.read_text()
+    if stamp is None:
+        text = re.sub(r"^LAST-MODIFIED:[^\r\n]*\r?\n", "", text, flags=re.M)
+    else:
+        text = re.sub(r"^LAST-MODIFIED:[^\r\n]*", f"LAST-MODIFIED:{stamp}", text, flags=re.M)
+    path.write_text(text)
+
+
+def _scenario_g(vault):
+    """Sync; keep the copy ('git commit'); a phone retitles without raising SEQUENCE but
+    with a newer LAST-MODIFIED; sync adopts it. Returns the committed bytes."""
+    add_note(vault)
+    sync(vault)
+    p = ics_path(vault)
+    committed = p.read_bytes()
+    seq = state(vault)["u1@household"]["synced_seq"]
+    p.write_bytes(committed.replace(b"SUMMARY:Block party", b"SUMMARY:Phone title"))
+    _set_lm(p, "20991231T000000Z")
+    r = sync(vault)
+    assert r.notes_updated == ["Phone title"] and not r.conflicts   # equal SEQUENCE, newer LM
+    assert state(vault)["u1@household"]["synced_seq"] == seq
+    assert state(vault)["u1@household"]["synced_lm"] == "2099-12-31T00:00:00+00:00"
+    return committed
+
+
+def test_scenario_g_sequence_preserving_stale_copy_conflicts(vault):
+    from household.calsync import seq_of
+    committed = _scenario_g(vault)
+    p = ics_path(vault)
+    assert seq_of(committed) == seq_of(p.read_bytes())         # the guard's SEQUENCE ties
+    p.write_bytes(committed)                                   # 'git checkout' the old copy
+    r = sync(vault)
+    assert r.conflicts == ["Phone title"] and not r.notes_updated
+    assert any("older copy than the last sync" in w for w in r.warnings)
+    n = note_of(vault)
+    assert n.title == "Phone title" and n.sync_conflict
+
+
+def test_equal_sequence_newer_last_modified_is_adopted(vault):
+    _scenario_g(vault)                  # the adoption step asserts inside
+    p = ics_path(vault)
+    p.write_bytes(p.read_bytes().replace(b"SUMMARY:Phone title", b"SUMMARY:Phone again"))
+    _set_lm(p, "21000101T000000Z")
+    r = sync(vault)
+    assert r.notes_updated == ["Phone again"] and not r.conflicts
+
+
+def test_missing_last_modified_falls_back_to_sequence_only(vault):
+    committed = _scenario_g(vault)
+    p = ics_path(vault)
+    p.write_bytes(committed)
+    _set_lm(p, None)                    # the old copy carries no LAST-MODIFIED
+    r = sync(vault)
+    assert not r.conflicts and r.notes_updated == ["Block party"]   # unchanged R2-18 behaviour
+
+
+def test_legacy_state_entry_without_synced_lm_is_sequence_only(vault):
+    committed = _scenario_g(vault)
+    s = state(vault)
+    del s["u1@household"]["synced_lm"]
+    (vault / "Events" / ".sync-state.json").write_text(json.dumps(s))
+    ics_path(vault).write_bytes(committed)
+    r = sync(vault)
+    assert not r.conflicts and r.notes_updated == ["Block party"]
+    assert state(vault)["u1@household"]["synced_lm"]            # recorded from now on
