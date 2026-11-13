@@ -89,6 +89,18 @@ def _unparsed_rrule(comp) -> str:
     return ""
 
 
+def _sequence(comp) -> int:
+    try:
+        return int(comp.get("SEQUENCE", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def master_sequence(data: bytes) -> int:
+    """SEQUENCE of the master VEVENT (not of an override that may come first in the file)."""
+    return _sequence(_master(_parse(data)))
+
+
 def ics_to_fields(data: bytes, tz: str) -> dict:
     zone = _zone(tz)
     master = _master(_parse(data))
@@ -228,11 +240,7 @@ def _apply(comp, event: Event, zone: ZoneInfo, min_seq: int = 0) -> bool:
             comp.pop("RRULE", None)
     _set(comp, "STATUS", "CANCELLED" if event.status == "cancelled" else "CONFIRMED")
     _set(comp, "LAST-MODIFIED", datetime.now(timezone.utc).replace(microsecond=0))
-    try:
-        seq = int(comp.get("SEQUENCE", 0))
-    except (TypeError, ValueError):
-        seq = 0
-    _set(comp, "SEQUENCE", max(seq, min_seq) + 1)
+    _set(comp, "SEQUENCE", max(_sequence(comp), min_seq) + 1)
     return wrote_timed
 
 

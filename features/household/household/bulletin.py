@@ -14,9 +14,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from household.bills import load_bills
-from household.calsync import load_notes_tolerant
 from household.config import load_config
-from household.events import parse_rrule
 from household.journal import balance, format_amount, run_hledger
 from household.reconcile import last_reconciled, open_mismatches
 
@@ -111,8 +109,16 @@ def _clock(dt: datetime) -> str:
     return f"{hour}:{dt.minute:02d} {'am' if dt.hour < 12 else 'pm'}"
 
 
+def parse_rrule(rrule: str, start, tz: str):
+    """household.events.parse_rrule, imported on first use (it needs dateutil)."""
+    from household.events import parse_rrule as parse
+    return parse(rrule, start, tz)
+
+
 def _event_lines(vault: Path, today: date, days: int, tz: str) -> list[str]:
-    """Events section body plus conflict/unreadable flags. Follows the note, never the .ics."""
+    """Events section body plus conflict/unreadable flags. Follows the note, never the .ics.
+    Imported here, not at the top: only a vault with a timezone needs the calendar libraries."""
+    from household.calsync import load_notes_tolerant
     events, errors = load_notes_tolerant(vault)
     lo = datetime.combine(today, time.min)
     hi = datetime.combine(today + timedelta(days=days), time.max)

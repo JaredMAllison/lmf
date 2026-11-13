@@ -239,9 +239,7 @@ def test_calendar_resolve_logged(fake_vdir, monkeypatch):
     monkeypatch.setenv("FAKE_VDIR_FAIL_ON", "0")
     v = str(fake_vdir)
     from household import calsync
-    monkeypatch.setattr(calsync, "resolve", lambda *a: None)
-    import household.__main__ as m
-    monkeypatch.setattr(m, "calendar_resolve", lambda *a: None)
+    monkeypatch.setattr(calsync, "resolve", lambda *a: None)   # the CLI calls calsync.resolve
     assert main(["calendar", "resolve", "Party", "--keep", "note", "--vault", v]) == 0
     rec = log_lines(fake_vdir)[-1]
     assert rec["command"] == "calendar resolve"

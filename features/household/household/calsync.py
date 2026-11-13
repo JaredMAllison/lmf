@@ -11,32 +11,27 @@ Failure policy: the state file is written once, atomically, and last, only if ev
 .ics write succeeded (an OSError propagates and the old state stays). A file that cannot be
 parsed, or a UID whose write is rejected as invalid, is skipped with a warning and its state
 entry is carried over unchanged, so one bad file never blocks the rest (ruling R2-3)."""
+import fcntl
 import hashlib
 import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Literal
 
-from .events import Event, EventError, _parse, write_event
-from .ics import IcsError, event_to_ics, ics_to_fields
+from .errors import CalSyncError, EventError, MassVanishError  # noqa: F401  (re-exported)
+from .events import Event, _parse, write_event
+from .ics import IcsError, event_to_ics, ics_to_fields, master_sequence
 
 SYNCED = ("uid", "title", "start", "end", "all_day", "location", "description",
           "rrule", "status")
 STATE_NAME = ".sync-state.json"
 UNTITLED = "(untitled)"
 MASS_VANISH_MIN = 3
-
-
-class CalSyncError(Exception):
-    pass
-
-
-class MassVanishError(CalSyncError):
-    """Many events vanished from the calendar folder at once; --force lifts this guard."""
 
 
 @dataclass
@@ -54,6 +49,12 @@ class SyncReport:
     # (title, uid) pairs parallel to the title lists above, so the run log can name the exact
     # event even when titles repeat.
     pairs: dict = field(default_factory=dict, repr=False)
+    # UIDs left untouched this run (unreadable, duplicate, in conflict, or rejected). A
+    # pulled-deletion marker entry for one of these has not been consumed yet (I2).
+    skipped: set = field(default_factory=set, repr=False)
+    # (title, uid) of events the calendar changed (or deleted) while our push ran: our .ics
+    # write for them did not land, and the next run reconciles them (R2-17).
+    changed_during_push: list = field(default_factory=list, repr=False)
 
     def add(self, kind: str, event) -> None:
         getattr(self, kind).append(event.title)
@@ -65,6 +66,7 @@ class _Ics:
     path: Path
     data: bytes
     fields: dict
+    seq: int = 0          # the master's SEQUENCE: tells a stale copy from a newer one
 
 
 # ---------- small pure helpers ----------
@@ -170,7 +172,12 @@ def _save_state(vault: Path, state: dict) -> None:
 
 
 def seq_of(data: bytes) -> int:
-    """SEQUENCE of the first VEVENT-ish line in raw .ics bytes (0 if absent)."""
+    """SEQUENCE of the master VEVENT in raw .ics bytes (0 if absent). Falls back to the first
+    SEQUENCE line when the file cannot be parsed."""
+    try:
+        return master_sequence(data)
+    except IcsError:
+        pass
     text = data.replace(b"\r\n ", b"").replace(b"\n ", b"").decode("utf-8", "replace")
     m = re.search(r"^SEQUENCE:\s*(\d+)", text, re.M)
     return int(m.group(1)) if m else 0
@@ -218,11 +225,91 @@ def record_pulled(vault: Path, names: set[str]) -> None:
                   (json.dumps({"pulled": list(pulled.values())}, indent=2) + "\n").encode("utf-8"))
 
 
-def clear_pulled(vault: Path) -> None:
+def clear_pulled(vault: Path, keep_uids=()) -> None:
+    """Drop the marker once its deletions are consumed. Entries whose UID reconcile skipped
+    this run (a note in conflict, unreadable, ...) are kept: that deletion has not been
+    applied yet, and without its entry every later run would refuse on the missing file."""
+    vault = Path(vault)
+    keep_uids = set(keep_uids)
+    keep = [e for e in load_pulled(vault).values() if e.get("uid") in keep_uids]
+    if keep:
+        _atomic_write(vault / "Events" / PULLED_NAME,
+                      (json.dumps({"pulled": keep}, indent=2) + "\n").encode("utf-8"))
+        return
     try:
-        (Path(vault) / "Events" / PULLED_NAME).unlink()
+        (vault / "Events" / PULLED_NAME).unlink()
     except FileNotFoundError:
         pass
+
+
+LOCK_NAME = ".sync.lock"
+
+
+@contextmanager
+def sync_lock(vault: Path):
+    """Exclusive, non-blocking lock on Events/.sync.lock for the length of a sync or resolve.
+    The timer and a hand-run sync must never interleave their reads and writes. The kernel
+    drops the lock when the process ends, so a crash never leaves it stuck."""
+    folder = Path(vault) / "Events"
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / LOCK_NAME, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise CalSyncError("another calendar sync is running; try again when it finishes") \
+                from None
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def ics_snapshot(vault: Path) -> dict[str, str]:
+    """{file name: sha256} of Events/.ics, to see what vdirsyncer's push changed."""
+    folder = Path(vault) / "Events" / ".ics"
+    return {p.name: sha(p.read_bytes()) for p in folder.glob("*.ics")
+            if not p.name.startswith(".")}
+
+
+def settle_push(report: SyncReport, pre_state: dict, before: dict, after: dict) -> list[str]:
+    """R2-17. The push is a full two-way vdirsyncer sync, so a phone edit made after our pull
+    can land in Events/.ics during it ("b wins" copies it over our write). For each file the
+    push changed, put that UID's pre-reconcile state entry back (or drop a new one), so the
+    next run sees what really changed: both sides -> conflict, calendar only -> adopted. A
+    file the push deleted is returned, for the pulled-deletions marker, so the next run
+    cancels the note instead of refusing on a missing file. Mutates report; pure otherwise."""
+    entries = {**pre_state, **report.state}
+    by_name = {(e.get("ics") or uid_safe(u) + ".ics"): u for u, e in entries.items()}
+    changed = sorted(n for n in before if n in after and after[n] != before[n])
+    vanished = sorted(n for n in before if n not in after)
+    titles = {u: t for pairs in report.pairs.values() for t, u in pairs}
+    for name in changed + vanished:
+        uid = by_name.get(name)
+        if uid is None:
+            continue
+        new = report.state.pop(uid, None)
+        if uid in pre_state:
+            seq = max(_old_seq(pre_state[uid]), _old_seq(new))   # R2-14: never lower the floor
+            report.state[uid] = {**pre_state[uid], "seq": seq}
+        title = titles.get(uid) or Path((new or pre_state.get(uid, {})).get("note", name)).stem
+        report.changed_during_push.append((title, uid))
+        report.warnings.append(f"{title!r} was {'changed' if name in changed else 'deleted'} "
+                               "on the calendar during the push; the next sync will "
+                               "reconcile it")
+        if "ics_written" in report.pairs:
+            report.pairs["ics_written"] = [p for p in report.pairs["ics_written"] if p[1] != uid]
+            report.ics_written = [t for t, _ in report.pairs["ics_written"]]
+    return vanished
+
+
+def conflicted_owners(vault: Path, names: list[str]) -> list[str]:
+    """Titles of notes in conflict whose recorded calendar file is among `names`."""
+    vault = Path(vault)
+    state = _load_state(vault)
+    names = set(names)
+    notes, _ = load_notes_tolerant(vault)
+    return [n.title for n in notes if n.sync_conflict and n.uid in state
+            and (state[n.uid].get("ics") or uid_safe(n.uid) + ".ics") in names]
 
 
 def save_seq_floor(vault: Path, new_state: dict) -> None:
@@ -313,7 +400,7 @@ def _load_ics(vault: Path, tz: str, known: int = 0):
             fields = ics_to_fields(data, tz)
             if not fields["uid"].strip():
                 raise IcsError("event has no UID")
-            found.append(_Ics(p, data, fields))
+            found.append(_Ics(p, data, fields, seq_of(data)))
         except (IcsError, OSError) as e:
             errors.append((p, str(e)))
     return found, errors
@@ -337,8 +424,17 @@ def _write_ics(vault: Path, event: Event, tz: str, found: _Ics | None,
 
 
 def _old_seq(old: dict | None) -> int:
+    """The rewrite floor (R2-14): the highest SEQUENCE we have written, landed or not."""
     seq = (old or {}).get("seq", 0)
     return seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+
+
+def _synced_seq(old: dict) -> int:
+    """SEQUENCE of the last copy both sides agreed on (R2-18's stale-copy floor). Unlike the
+    rewrite floor it never counts a write that did not land, so a phone edit that keeps
+    SEQUENCE is not mistaken for a stale copy. Older state entries lack it: use the floor."""
+    seq = old.get("synced_seq")
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else _old_seq(old)
 
 
 def _rel(vault: Path, path: Path) -> str:
@@ -347,8 +443,10 @@ def _rel(vault: Path, path: Path) -> str:
 
 def _entry(vault: Path, note_path: Path, fields: dict, ics_bytes: bytes,
            ics_path: Path) -> dict:
+    seq = seq_of(ics_bytes)
     return {"note": _rel(vault, note_path), "note_hash": note_hash(fields),
-            "ics_hash": sha(ics_bytes), "ics": ics_path.name, "seq": seq_of(ics_bytes)}
+            "ics_hash": sha(ics_bytes), "ics": ics_path.name, "seq": seq,
+            "synced_seq": seq}
 
 
 # ---------- reconcile ----------
@@ -405,6 +503,7 @@ def reconcile(vault: Path, tz: str, *, force: bool = False, save: bool = True) -
         old = state.get(uid)
         n, i = notes.get(uid), icss.get(uid)
         if uid in blocked or (n is not None and n.sync_conflict):
+            report.skipped.add(uid)
             if old is not None:
                 new_state[uid] = old
             continue
@@ -412,6 +511,7 @@ def reconcile(vault: Path, tz: str, *, force: bool = False, save: bool = True) -
             entry = _sync_one(vault, tz, uid, n, i, old, report)
         except (EventError, IcsError) as e:
             report.warnings.append(f"skipped {uid}: {e}")
+            report.skipped.add(uid)
             entry = old
         if entry is not None:
             # SEQUENCE only ever rises: a calendar copy that overwrote ours with a lower
@@ -481,6 +581,15 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         data, ipath = _write_ics(vault, n, tz, i, _old_seq(old))
         report.add("ics_written", n)
         return _entry(vault, n.path, nf, data, ipath)
+    if ics_changed and nf != if_ and i.seq < _synced_seq(old):
+        # R2-18: older than what we last wrote, so a stale copy (a git restore, an old
+        # backup), not an edit. Never let it silently win: keep both, as a conflict.
+        write_event(vault, replace(n, sync_conflict=True))
+        report.add("conflicts", n)
+        report.warnings.append(f"the calendar copy of {n.title!r} is older than the last "
+                               f"synced one (SEQUENCE {i.seq} < "
+                               f"{_synced_seq(old)}); kept the note, flagged as a conflict")
+        return old
     if ics_changed and nf != if_:
         n = _parse(write_event(vault, _event_from(i.fields, n.path)))
         report.add("notes_updated", n)

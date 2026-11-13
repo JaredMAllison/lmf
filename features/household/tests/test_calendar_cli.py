@@ -20,8 +20,9 @@ def add(vault, title="Block party", start="2031-06-01 18:00"):
 
 
 def snapshot(vault):
+    """Every file under Events/ except the (empty) sync lock, which any run may create."""
     return {str(p.relative_to(vault)): p.read_bytes()
-            for p in (vault / "Events").rglob("*") if p.is_file()}
+            for p in (vault / "Events").rglob("*") if p.is_file() and p.name != ".sync.lock"}
 
 
 def remote_ics(remote):
@@ -350,3 +351,191 @@ def test_example_config_has_no_secrets():
     assert 'fetch = ["command", "secret-tool"' in text
     assert "google_calendar" in text and "caldav" in text
     assert "token_file" in text and "~" in text   # outside the vault
+
+
+# ---- final-review fix wave (R2-17, R2-18, I1, I2, I5) ----
+import json  # noqa: E402
+
+import household.__main__ as cli  # noqa: E402
+
+
+def during_push(monkeypatch, hook):
+    """Run `hook` right before vdirsyncer's 2nd `sync` call (the push) of the next run: a phone
+    edit landing between our reconcile and our push. Real vdirsyncer does the rest."""
+    real = cli.run_vdirsyncer
+    calls = []
+
+    def wrapped(config, *args):
+        if args == ("sync",):
+            calls.append(args)
+            if len(calls) == 2:
+                hook()
+        return real(config, *args)
+    monkeypatch.setattr(cli, "run_vdirsyncer", wrapped)
+    return lambda: monkeypatch.setattr(cli, "run_vdirsyncer", real)
+
+
+def remote_with(remote, text):
+    return next(f for f in remote_ics(remote) if text in f.read_text())
+
+
+def log_records(vault):
+    return [json.loads(ln) for ln in
+            (vault / "Logs" / "household.log").read_text().splitlines()]
+
+
+def test_push_phase_phone_edit_becomes_conflict_not_overwrite(vdir_pair, monkeypatch, capsys):
+    """Scenario A (R2-17): the seat edits the note; a phone edits the same event while our
+    push runs, so vdirsyncer's 'b wins' copies the phone version over our .ics. The seat's
+    edit must survive as a conflict, and the log must not claim our write landed."""
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    note = vdir_pair.vault / "Events" / "block-party.md"
+    note.write_text(note.read_text().replace("Block party", "Seat edit"))
+
+    def phone_edit():
+        f = remote_with(vdir_pair.remote, "SUMMARY:Block party")
+        f.write_text(f.read_text().replace("SUMMARY:Block party", "SUMMARY:Phone edit"))
+    restore = during_push(monkeypatch, phone_edit)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    restore()
+    assert "during the push" in capsys.readouterr().out
+    out = log_records(vdir_pair.vault)[-1]["outcome"]
+    assert out["report"]["ics_written"] == []
+    assert [d["title"] for d in out["changed_during_push"]] == ["Seat edit"]
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    text = note.read_text()
+    assert "Seat edit" in text and "sync_conflict: true" in text
+    assert "SUMMARY:Phone edit" in remote_ics(vdir_pair.remote)[0].read_text()
+
+
+def test_push_phase_phone_delete_cancels_next_run(vdir_pair, monkeypatch):
+    """Scenario B (I1): a phone deletes an event while our push runs. The next run must
+    cancel the note normally, not refuse forever with restore advice."""
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    add(vdir_pair.vault, title="Keeper", start="2031-06-02 18:00")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    restore = during_push(monkeypatch,
+                          lambda: remote_with(vdir_pair.remote, "Block party").unlink())
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    restore()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    notes = note_texts(vdir_pair.vault)
+    assert "status: cancelled" in notes["block-party.md"]
+    assert "status: cancelled" not in notes["keeper.md"]
+    assert not (vdir_pair.vault / "Events" / ".pulled-deletions.json").exists()
+
+
+def test_restored_old_ics_is_conflict_not_revert(vdir_pair, capsys):
+    """Scenario C (R2-18): a git restore puts back an older .ics. Its SEQUENCE is below what
+    we last wrote, so it is a stale copy: flag a conflict, never adopt it into the note."""
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    committed = {f.name: f.read_bytes() for f in local_ics(vdir_pair.vault)}   # "git commit"
+    note = vdir_pair.vault / "Events" / "block-party.md"
+    note.write_text(note.read_text().replace("Block party", "Moved party"))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    for f in local_ics(vdir_pair.vault):
+        f.unlink()
+    for name, data in committed.items():                                     # "git checkout"
+        (vdir_pair.vault / "Events" / ".ics" / name).write_bytes(data)
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "conflict" in capsys.readouterr().out
+    text = note.read_text()
+    assert "Moved party" in text and "sync_conflict: true" in text
+    assert main(["calendar", "resolve", "Moved party", "--keep", "note", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "SUMMARY:Moved party" in remote_ics(vdir_pair.remote)[0].read_text()
+    assert "Moved party" in note.read_text()
+
+
+def make_conflict(pair):
+    v = str(pair.vault)
+    add(pair.vault)
+    add(pair.vault, title="Keeper", start="2031-06-02 18:00")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    note = pair.vault / "Events" / "block-party.md"
+    note.write_text(note.read_text().replace("Block party", "Note side"))
+    f = remote_with(pair.remote, "SUMMARY:Block party")
+    f.write_text(f.read_text().replace("SUMMARY:Block party", "SUMMARY:Phone side"))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "sync_conflict: true" in note.read_text()
+    return note
+
+
+def test_phone_delete_of_conflicted_event_does_not_halt_sync(vdir_pair):
+    """Scenario D (I2): a phone deletes an event whose note is in conflict. The note is
+    skipped, so its marker entry must survive; later runs must not refuse."""
+    v = str(vdir_pair.vault)
+    note = make_conflict(vdir_pair)
+    remote_with(vdir_pair.remote, "Phone side").unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert "Note side" in note.read_text() and "sync_conflict: true" in note.read_text()
+    assert main(["calendar", "resolve", "Note side", "--keep", "note", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert any("SUMMARY:Note side" in f.read_text() for f in remote_ics(vdir_pair.remote))
+    assert not (vdir_pair.vault / "Events" / ".pulled-deletions.json").exists()
+
+
+def test_integrity_refusal_names_resolve_for_conflicted_note(vdir_pair, capsys):
+    v = str(vdir_pair.vault)
+    make_conflict(vdir_pair)
+    lost = next(f for f in local_ics(vdir_pair.vault) if "Phone side" in f.read_text())
+    lost.unlink()
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 1
+    err = capsys.readouterr().err
+    assert "calendar resolve" in err and "Note side" in err
+
+
+def test_sync_lock_refuses_a_second_run(vdir_pair, capsys):
+    """I5: the timer and a hand-run sync must not interleave. While another run holds the
+    lock, sync and resolve refuse and touch nothing."""
+    import fcntl
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    lock = vdir_pair.vault / "Events" / ".sync.lock"
+    with open(lock, "a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        before = snapshot(vdir_pair.vault)
+        for argv in (["calendar", "sync"], ["calendar", "resolve", "Block", "--keep", "note"]):
+            capsys.readouterr()
+            assert main([*argv, "--vault", v]) == 1
+            assert "another calendar sync is running" in capsys.readouterr().err
+            assert log_records(vdir_pair.vault)[-1]["status"] == "refused"
+        assert snapshot(vdir_pair.vault) == before
+        assert remote_ics(vdir_pair.remote) == []
+    assert main(["calendar", "sync", "--vault", v]) == 0      # released: works again
+
+
+def test_phone_edit_after_unlanded_write_is_not_called_stale(vdir_pair, monkeypatch):
+    """The R2-18 guard compares against the SEQUENCE of the last copy both sides agreed on,
+    not against our rewrite floor (R2-14), which can hold a write that never landed. Phones
+    often edit a title without raising SEQUENCE; that must still be adopted."""
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    note = vdir_pair.vault / "Events" / "block-party.md"
+    note.write_text(note.read_text().replace("Block party", "Seat edit"))
+
+    def phone_edit():
+        f = remote_with(vdir_pair.remote, "SUMMARY:Block party")
+        f.write_text(f.read_text().replace("SUMMARY:Block party", "SUMMARY:Phone edit"))
+    restore = during_push(monkeypatch, phone_edit)
+    assert main(["calendar", "sync", "--vault", v]) == 0      # our write did not land
+    restore()
+    assert main(["calendar", "sync", "--vault", v]) == 0      # -> conflict
+    assert main(["calendar", "resolve", "Seat edit", "--keep", "calendar", "--vault", v]) == 0
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    f = remote_ics(vdir_pair.remote)[0]                       # phone retitles, SEQUENCE kept
+    f.write_text(f.read_text().replace("SUMMARY:Phone edit", "SUMMARY:Phone again"))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    text = note.read_text()
+    assert "Phone again" in text and "sync_conflict: true" not in text

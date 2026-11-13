@@ -18,13 +18,11 @@ from zoneinfo import ZoneInfo
 import yaml
 from dateutil.rrule import rrulestr
 
+from household.errors import EventError  # noqa: F401  (re-exported)
+
 DATE_FMT = "%Y-%m-%d"
 DATETIME_FMT = "%Y-%m-%d %H:%M"
 STATUSES = ("confirmed", "cancelled")
-
-
-class EventError(Exception):
-    pass
 
 
 @dataclass

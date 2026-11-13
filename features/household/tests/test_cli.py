@@ -189,3 +189,35 @@ def test_calendar_sop_exists_and_forbids_force_delete():
     for line in sop.splitlines():
         if "--force-delete" in line:
             assert "never" in line.lower(), f"--force-delete must only appear as a warning: {line!r}"
+
+
+BLOCK_CALENDAR_LIBS = (
+    "import sys\n"
+    "sys.modules['icalendar'] = None\n"      # None in sys.modules makes `import` fail
+    "sys.modules['dateutil'] = None\n"
+    "sys.path.insert(0, sys.argv.pop(1))\n"
+    "from household.__main__ import main\n"
+    "sys.exit(main(sys.argv[1:]))\n")
+
+
+def run_without_calendar_libs(*argv):
+    return subprocess.run([sys.executable, "-c", BLOCK_CALENDAR_LIBS, str(FEATURE_ROOT), *argv],
+                          capture_output=True, text=True, timeout=60)
+
+
+@requires_hledger
+def test_money_commands_work_without_calendar_libraries(vault):
+    """I3: Plan 1 (money) must not need python3-icalendar or dateutil. A vault without a
+    timezone never touches calendar code."""
+    v = str(vault)
+    r = run_without_calendar_libs("contribute", "--member", "alice", "--amount", "10",
+                                  "--vault", v)
+    assert r.returncode == 0, r.stderr
+    r = run_without_calendar_libs("bulletin", "--vault", v)
+    assert r.returncode == 0, r.stderr
+    assert "House bulletin" in r.stdout
+    # control: the block is real, the calendar side does need the libraries
+    r = run_without_calendar_libs("event", "add", "--title", "X", "--start", "2031-06-01",
+                                  "--vault", v)
+    assert r.returncode != 0 and ("icalendar" in r.stderr or "dateutil" in r.stderr)
+

@@ -9,21 +9,17 @@ from pathlib import Path
 from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
 from household.bulletin import BulletinError, record_posted, render_bulletin
 from household.config import Config, ConfigError, load_config
-from household.events import (Event, EventError, check_rrule, check_span, new_uid,
-                              validate_event_text,
-                              parse_when, write_event)
+from household.errors import CalSyncError, EventError, MassVanishError
 from household.forecast import expense_forecast
 from household.journal import (JournalError, Posting, Transaction, append_transactions,
                                format_amount, has_transactions)
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
-from household.calsync import (CalSyncError, MassVanishError, SyncReport,
-                               check_local_integrity, clear_pulled,
-                               prune_pulled, record_pulled, save_seq_floor, save_state)
-from household.calsync import reconcile as calendar_reconcile
-from household.calsync import resolve as calendar_resolve
 from household.runlog import RunLog, finish, note, tail
 from household.vdir import VdirError, run_vdirsyncer
+
+# The event and calendar commands import household.events / household.calsync inside their
+# handlers: those need python3-icalendar and dateutil, and the money commands must not (I3).
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
 
@@ -182,6 +178,8 @@ def cmd_forecast(args) -> int:
 
 
 def cmd_event_add(args) -> int:
+    from household.events import (Event, check_rrule, check_span, new_uid, parse_when,
+                                  validate_event_text, write_event)
     title = validate_event_text(args.title, "title")
     start = parse_when(args.start, "--start", "event")
     end = parse_when(args.end, "--end", "event") if args.end else None
@@ -240,8 +238,9 @@ def vdir_failure(e: VdirError, config: Path) -> VdirError:
             side = "remote"
     if side == "local":
         return VdirError(f"{text}\nlocal calendar folder emptied: this is a local problem. Restore "
-                         "Events/.ics (e.g. git checkout) and re-run. Never use vdirsyncer "
-                         "--force-delete.")
+                         "Events/.ics (e.g. git checkout, from a commit made after the last "
+                         "sync) and re-run; never delete Events/.sync-state.json. Never use "
+                         "vdirsyncer --force-delete.")
     if side == "remote":
         return VdirError(f"{text}\nthe shared calendar appears empty: confirm in the calendar app "
                          "before doing anything; see SOPs/calendar.md. Never use vdirsyncer "
@@ -276,7 +275,7 @@ def note_vdir_failure(args, e: VdirError) -> None:
          vdirsyncer_stderr=tail(e.stderr or ""))
 
 
-def report_outcome(r: SyncReport) -> dict:
+def report_outcome(r) -> dict:
     """The SyncReport for the log: {list: [{title, uid}]} straight from the (title, uid) pairs
     reconcile recorded; warnings are the report's own strings."""
     out = {name: [{"title": t, "uid": u} for t, u in r.pairs.get(name, [])]
@@ -286,7 +285,7 @@ def report_outcome(r: SyncReport) -> dict:
     return out
 
 
-def print_report(r: SyncReport, pushed: bool = False) -> None:
+def print_report(r, pushed: bool = False) -> None:
     lines = [("created note", r.notes_created), ("updated note", r.notes_updated),
              ("wrote calendar copy", r.ics_written), ("cancelled", r.cancelled),
              ("recreated note", r.notes_recreated)]
@@ -313,22 +312,33 @@ def _leading_int(text: str) -> int | None:
 
 
 def cmd_calendar_sync(args) -> int:
+    from household import calsync
     vault = Path(args.vault)
     tz, config = calendar_config(args.vault)
     network = not args.no_network
     note(args, network=network, force=bool(args.force))
+    with calsync.sync_lock(vault):     # the timer and a hand-run sync never interleave (I5)
+        return _calendar_sync(args, calsync, vault, tz, config, network)
+
+
+def _calendar_sync(args, calsync, vault: Path, tz: str, config: Path, network: bool) -> int:
     # A recorded .ics missing locally is a lost file, not a calendar deletion: vdirsyncer
     # would push it, and a reconcile would cancel the note. Checked in every mode, ignoring
     # --force. Only files vdirsyncer itself removed (the marker) are exempt.
-    prune_pulled(vault)
-    missing = check_local_integrity(vault)
+    calsync.prune_pulled(vault)
+    missing = calsync.check_local_integrity(vault)
     if missing:
         note(args, missing_files=list(missing))
         shown = ", ".join(missing[:5]) + (" ..." if len(missing) > 5 else "")
+        conflicted = calsync.conflicted_owners(vault, missing)
+        hint = (f" For an event in conflict ({', '.join(conflicted)}), settle it with "
+                "`calendar resolve <event> --keep note` instead." if conflicted else "")
         raise CalSyncError(
             f"{len(missing)} calendar file(s) recorded as synced are missing from "
             f"Events/.ics ({shown}); stopping before anything is changed or pushed. "
-            "Restore Events/.ics (e.g. git checkout) and re-run. --force does not override this.")
+            "Restore Events/.ics (e.g. git checkout, from a commit made after the last sync) "
+            f"and re-run; never delete Events/.sync-state.json.{hint} "
+            "--force does not override this.")
     if network:
         names_before = ics_names(vault)
         try:
@@ -337,41 +347,57 @@ def cmd_calendar_sync(args) -> int:
             note_vdir_failure(args, e)
             raise
         pulled = names_before - ics_names(vault)
-        prune_pulled(vault)                # a file vdirsyncer just brought back is no longer exempt
+        calsync.prune_pulled(vault)        # a file vdirsyncer just brought back is no longer exempt
     else:
         pulled = set()
     note(args, pulled_deletions=sorted(pulled))
+    pre_state = calsync.load_state(vault)
     try:
-        report = calendar_reconcile(vault, tz, force=args.force, save=not network)
+        report = calsync.reconcile(vault, tz, force=args.force, save=not network)
     except MassVanishError as e:
         note(args, vanished_count=_leading_int(str(e)), marker_written=sorted(pulled))
         if pulled:
-            record_pulled(vault, pulled)   # lets a --force re-run past the integrity check
+            calsync.record_pulled(vault, pulled)   # lets a --force re-run past the integrity check
         raise CalSyncError(f"{e}. Re-run `calendar sync --force` only if those deletions "
                            "are real.") from e
     note(args, report=report_outcome(report))
+    if pulled:
+        # Recorded before the push and dropped below once consumed: if anything fails in
+        # between, the next run still knows these files were the calendar's deletions.
+        calsync.record_pulled(vault, pulled)
+    pushed_away: list[str] = []
     if network:
+        before = calsync.ics_snapshot(vault)
         try:
             vdir_sync(config, phase="push")
         except VdirError as e:
             note_vdir_failure(args, e)
             args.runlog.message = str(e)
             print_report(report, False)
-            save_seq_floor(vault, report.state)
+            calsync.save_seq_floor(vault, report.state)
             print(f"error: {e}\nlocal notes are updated; the calendar push failed; the next sync "
                   "will retry, and any edits made on phones meanwhile will be flagged as "
                   "conflicts, not overwritten.", file=sys.stderr)
             return 1
-        save_state(vault, report.state)    # the state advances only once the push succeeded
-    clear_pulled(vault)
-    note(args, marker_cleared=True)
+        pushed_away = calsync.settle_push(report, pre_state, before, calsync.ics_snapshot(vault))
+        if report.changed_during_push:
+            note(args, report=report_outcome(report),
+                 changed_during_push=[{"title": t, "uid": u}
+                                      for t, u in report.changed_during_push])
+        calsync.save_state(vault, report.state)   # advances only once the push succeeded
+    calsync.clear_pulled(vault, keep_uids=report.skipped)
+    if pushed_away:
+        calsync.record_pulled(vault, set(pushed_away))   # cancelled on the next run (I1)
+    note(args, marker_kept=sorted(report.skipped), marker_written=pushed_away)
     print_report(report, network)
     return 0
 
 
 def cmd_calendar_resolve(args) -> int:
+    from household import calsync
     tz, _ = calendar_config(args.vault)
-    calendar_resolve(Path(args.vault), args.event, args.keep, tz)
+    with calsync.sync_lock(Path(args.vault)):
+        calsync.resolve(Path(args.vault), args.event, args.keep, tz)
     note(args, event=args.event, keep=args.keep)
     print(f"resolved {args.event!r}: kept the {args.keep}; run `calendar sync` to propagate")
     return 0
