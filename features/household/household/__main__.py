@@ -285,9 +285,12 @@ def report_outcome(r) -> dict:
     return out
 
 
-def print_report(r, pushed: bool = False) -> None:
+def print_report(r, pushed: bool = False, push_failed: bool = False) -> None:
+    """push_failed: the calendar copies were written locally but never reached the calendar,
+    so the report does not claim them (M3); the error line says the push failed."""
     lines = [("created note", r.notes_created), ("updated note", r.notes_updated),
-             ("wrote calendar copy", r.ics_written), ("cancelled", r.cancelled),
+             ("wrote calendar copy", [] if push_failed else r.ics_written),
+             ("cancelled", r.cancelled),
              ("recreated note", r.notes_recreated)]
     for label, items in lines:
         if items:
@@ -297,6 +300,8 @@ def print_report(r, pushed: bool = False) -> None:
               f"`calendar resolve {item!r} --keep note|calendar`")
     for w in r.warnings:
         print(f"warning: {w}")
+    if push_failed:
+        return
     if not any(items for _, items in lines) and not r.conflicts and not r.warnings:
         print("calendar synced" if pushed else "calendar already in sync")
 
@@ -373,7 +378,18 @@ def _calendar_sync(args, calsync, vault: Path, tz: str, config: Path, network: b
         except VdirError as e:
             note_vdir_failure(args, e)
             args.runlog.message = str(e)
-            print_report(report, False)
+            # vdirsyncer may have removed files (a phone deletion landing mid-push) before it
+            # failed. Record them as the calendar's deletions, so the next run cancels those
+            # notes instead of refusing on a missing file (R-1). State is not saved here, so
+            # their pre-reconcile entries stay as they were.
+            vanished = set(before) - set(calsync.ics_snapshot(vault))
+            if vanished:
+                calsync.record_pulled(vault, vanished)
+            outcome = report_outcome(report)
+            not_pushed, outcome["ics_written"] = outcome["ics_written"], []
+            note(args, report=outcome, ics_not_pushed=not_pushed,
+                 marker_written=sorted(vanished))
+            print_report(report, False, push_failed=True)
             calsync.save_seq_floor(vault, report.state)
             print(f"error: {e}\nlocal notes are updated; the calendar push failed; the next sync "
                   "will retry, and any edits made on phones meanwhile will be flagged as "

@@ -541,3 +541,61 @@ def test_phone_edit_after_unlanded_write_is_not_called_stale(vdir_pair, monkeypa
     assert main(["calendar", "sync", "--vault", v]) == 0
     text = note.read_text()
     assert "Phone again" in text and "sync_conflict: true" not in text
+
+
+# ---- residual fix pass (R-1, R-2, R-3, M2, M4) ----
+
+def failing_push(monkeypatch, hook):
+    """Like during_push, but the push itself fails after `hook` ran: vdirsyncer removed or
+    changed files in Events/.ics and then exited non-zero."""
+    real = cli.run_vdirsyncer
+    calls = []
+
+    def wrapped(config, *args):
+        if args == ("sync",):
+            calls.append(args)
+            if len(calls) == 2:
+                hook()
+                raise VdirError("vdirsyncer sync failed: upload error", exit_code=1,
+                                stderr="error: upload error\n")
+        return real(config, *args)
+    monkeypatch.setattr(cli, "run_vdirsyncer", wrapped)
+    return lambda: monkeypatch.setattr(cli, "run_vdirsyncer", real)
+
+
+def test_failed_push_records_its_deletions(vdir_pair, monkeypatch, capsys):
+    """R-1: a phone deletion lands during a push that then fails (vdirsyncer already removed
+    Events/.ics/X). The next run must cancel the note normally: no integrity refusal, no
+    'restore' that would bring the deleted event back. M3: the failed run must not claim
+    calendar copies were written."""
+    v = str(vdir_pair.vault)
+    add(vdir_pair.vault)
+    add(vdir_pair.vault, title="Keeper", start="2031-06-02 18:00")
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    keeper = vdir_pair.vault / "Events" / "keeper.md"
+    keeper.write_text(keeper.read_text().replace("Keeper", "Kept edit"))
+    local_x = next(f for f in local_ics(vdir_pair.vault) if "Block party" in f.read_text())
+
+    def phone_delete_then_fail():
+        remote_with(vdir_pair.remote, "Block party").unlink()
+        local_x.unlink()                     # what vdirsyncer's pull half did before failing
+    restore = failing_push(monkeypatch, phone_delete_then_fail)
+    capsys.readouterr()
+    assert main(["calendar", "sync", "--vault", v]) == 1
+    restore()
+    out = capsys.readouterr().out
+    assert "wrote calendar copy" not in out
+    rec = log_records(vdir_pair.vault)[-1]["outcome"]
+    assert rec["report"]["ics_written"] == []
+    assert [d["title"] for d in rec["ics_not_pushed"]] == ["Kept edit"]
+    marker = json.loads((vdir_pair.vault / "Events" / ".pulled-deletions.json").read_text())
+    assert [e["name"] for e in marker["pulled"]] == [local_x.name]
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    notes = note_texts(vdir_pair.vault)
+    assert "status: cancelled" in notes["block-party.md"]
+    assert "status: cancelled" not in notes["keeper.md"]
+    assert all("STATUS:CANCELLED" in f.read_text()
+               for f in remote_ics(vdir_pair.remote) if "Block party" in f.read_text())
+    assert any("SUMMARY:Kept edit" in f.read_text() for f in remote_ics(vdir_pair.remote))
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    assert not (vdir_pair.vault / "Events" / ".pulled-deletions.json").exists()
