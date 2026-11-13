@@ -671,6 +671,10 @@ def resolve(vault: Path, query: str, keep: Literal["note", "calendar"], tz: str)
         data, ipath = _write_ics(vault, note, tz, i, _old_seq(state.get(n.uid)))
     else:
         if i is None:
+            if any(e.get("uid") == n.uid for e in load_pulled(vault).values()):
+                raise CalSyncError(
+                    f"the calendar deleted {n.title!r}, so there is no calendar copy to keep; "
+                    f"`calendar resolve {n.title!r} --keep note` puts it back on the calendar")
             raise CalSyncError(f"no calendar copy of {n.title!r} to keep")
         note = _parse(write_event(vault, _event_from(i.fields, n.path)))
         data, ipath = i.data, i.path

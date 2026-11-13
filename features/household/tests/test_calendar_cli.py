@@ -616,3 +616,19 @@ def test_resolve_drops_its_kept_marker_entry(vdir_pair, capsys):
     assert main(["calendar", "sync", "--vault", v]) == 1      # integrity refusal, not a cancel
     assert "missing from Events/.ics" in capsys.readouterr().err
     assert "status: cancelled" not in note.read_text()
+
+
+def test_resolve_keep_calendar_on_phone_deleted_event_explains(vdir_pair, capsys):
+    """M2: the calendar deleted a conflicted event. --keep calendar has nothing to keep; the
+    message must say the calendar deleted it and that --keep note puts it back."""
+    v = str(vdir_pair.vault)
+    note = make_conflict(vdir_pair)
+    remote_with(vdir_pair.remote, "Phone side").unlink()
+    assert main(["calendar", "sync", "--vault", v]) == 0
+    before = snapshot(vdir_pair.vault)
+    capsys.readouterr()
+    assert main(["calendar", "resolve", "Note side", "--keep", "calendar", "--vault", v]) == 1
+    err = capsys.readouterr().err
+    assert "the calendar deleted 'Note side'" in err and "--keep note" in err
+    assert snapshot(vdir_pair.vault) == before
+    assert "sync_conflict: true" in note.read_text()
