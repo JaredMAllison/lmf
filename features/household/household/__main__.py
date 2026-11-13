@@ -23,6 +23,28 @@ from household.vdir import VdirError, run_vdirsyncer
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
 
+CALENDAR_LIBS = (("icalendar", "python3-icalendar"), ("dateutil", "python3-dateutil"))
+
+
+def import_calsync():
+    """household.calsync, or a one-line refusal naming the missing packages (M4)."""
+    try:
+        from household import calsync
+    except ImportError as e:
+        import importlib
+        missing = []
+        for module, package in CALENDAR_LIBS:
+            try:
+                importlib.import_module(module)
+            except ImportError:
+                missing.append(package)
+        if not missing:
+            raise
+        raise CalSyncError(f"calendar sync needs {' and '.join(missing)}, which "
+                           f"{'is' if len(missing) == 1 else 'are'} not installed "
+                           f"(apt install {' '.join(missing)})") from e
+    return calsync
+
 
 def cmd_init(args) -> int:
     target = Path(args.vault)
@@ -317,7 +339,7 @@ def _leading_int(text: str) -> int | None:
 
 
 def cmd_calendar_sync(args) -> int:
-    from household import calsync
+    calsync = import_calsync()
     vault = Path(args.vault)
     tz, config = calendar_config(args.vault)
     network = not args.no_network
@@ -410,7 +432,7 @@ def _calendar_sync(args, calsync, vault: Path, tz: str, config: Path, network: b
 
 
 def cmd_calendar_resolve(args) -> int:
-    from household import calsync
+    calsync = import_calsync()
     tz, _ = calendar_config(args.vault)
     with calsync.sync_lock(Path(args.vault)):
         calsync.resolve(Path(args.vault), args.event, args.keep, tz)

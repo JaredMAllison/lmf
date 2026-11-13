@@ -231,6 +231,21 @@ def test_money_commands_work_without_calendar_libraries(vault):
     assert r.returncode != 0 and ("icalendar" in r.stderr or "dateutil" in r.stderr)
 
 
+def test_calendar_commands_without_libraries_refuse_in_one_line(vault):
+    """M4: `calendar sync` / `calendar resolve` without python3-icalendar or dateutil print
+    one line naming the missing packages, exit 1 and log a refusal. No traceback."""
+    import json
+    v = str(vault)
+    for argv in (["calendar", "sync"], ["calendar", "resolve", "X", "--keep", "note"]):
+        r = run_without_calendar_libs(*argv, "--vault", v)
+        assert r.returncode == 1, r.stderr
+        assert "Traceback" not in r.stderr
+        assert len(r.stderr.strip().splitlines()) == 1, r.stderr
+        assert "python3-icalendar" in r.stderr and "python3-dateutil" in r.stderr
+        rec = json.loads((vault / "Logs" / "household.log").read_text().splitlines()[-1])
+        assert rec["status"] == "refused" and rec["exit_code"] == 1
+
+
 def test_template_gitignore_keeps_machine_state_out_of_git(tmp_path):
     """I4: the sync state and pulled-deletions marker are machine-local bookkeeping."""
     lines = (FEATURE_ROOT / "template" / ".gitignore").read_text().splitlines()
