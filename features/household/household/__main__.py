@@ -142,16 +142,20 @@ def cmd_reconcile(args) -> int:
 
 def bulletin_counts(text: str) -> dict:
     """Line counts per bulletin section; the text itself is never logged."""
-    section, counts = "header", {"flags": 0, "bills": 0, "covered": 0}
+    section, counts = "header", {"flags": 0, "bills": 0, "covered": 0,
+                                   "events": 0, "conflicts": 0}
     for ln in text.splitlines():
         if ln.startswith("Bills in the next"):
             section = "bills"
+        elif ln.startswith("Events in the next"):
+            section = "events"
         elif ln.startswith("Covered since"):
             section = "covered"
         elif ln.startswith("⚠️"):
             counts["flags"] += 1
-        elif ln.strip() and section in ("bills", "covered") and ln not in ("No bills due.",
-                                                                           "Nothing new."):
+            counts["conflicts"] += ln.startswith("⚠️ Calendar conflict")
+        elif ln.strip() and section in ("bills", "covered", "events") and ln not in (
+                "No bills due.", "Nothing new.", "No events."):
             counts[section] += 1
     return counts
 

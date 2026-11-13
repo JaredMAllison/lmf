@@ -7,11 +7,14 @@ import io
 import os
 import re
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
+from dateutil.rrule import rrulestr
+
 from household.bills import load_bills
+from household.calsync import load_notes_tolerant
 from household.config import load_config
 from household.journal import balance, format_amount, run_hledger
 from household.reconcile import last_reconciled, open_mismatches
@@ -100,6 +103,56 @@ def _short_date(d: date) -> str:
     return f"{MONTHS[d.month - 1][:3]} {d.day}"
 
 
+MAX_OCCURRENCES = 100  # per event; a pathological rule (FREQ=SECONDLY) must not hang the bulletin
+
+
+def _clock(dt: datetime) -> str:
+    hour = dt.hour % 12 or 12
+    return f"{hour}:{dt.minute:02d} {'am' if dt.hour < 12 else 'pm'}"
+
+
+def _event_lines(vault: Path, today: date, days: int) -> list[str]:
+    """Events section body plus conflict/unreadable flags. Follows the note, never the .ics."""
+    events, errors = load_notes_tolerant(vault)
+    lo = datetime.combine(today, time.min)
+    hi = datetime.combine(today + timedelta(days=days), time.max)
+    found, warnings = [], []
+    for ev in events:
+        if ev.status != "confirmed":
+            continue
+        start = ev.start if isinstance(ev.start, datetime) else datetime.combine(ev.start, time.min)
+        starts = [start]
+        if ev.rrule:
+            try:
+                starts = rrulestr(ev.rrule, dtstart=start).between(lo, hi, inc=True)[:MAX_OCCURRENCES]
+            except (ValueError, TypeError, KeyError, OverflowError):
+                warnings.append(f"⚠️ Could not read the repeat rule on {ev.title}")
+                starts = [start]
+        for s in starts:
+            running = False
+            if not ev.rrule and ev.end is not None and s < lo:
+                end = ev.end if isinstance(ev.end, datetime) else datetime.combine(ev.end, time.min)
+                running = end > lo
+            if not (lo <= s <= hi or running):
+                continue
+            text = f"{_short_date(s.date())}"
+            if not ev.all_day:
+                text += f" {_clock(s)}"
+            text += f" · {ev.title}"
+            if ev.location:
+                text += f" · {ev.location}"
+            if running:
+                last = ev.end - timedelta(days=1) if ev.all_day else ev.end
+                text += f" · through {_short_date(last.date() if isinstance(last, datetime) else last)}"
+            found.append((s, ev.title, text))
+    lines = [t for _, _, t in sorted(found)] or ["No events."]
+    lines += warnings
+    lines += [f"⚠️ Calendar conflict on {e.title} (seat to resolve)"
+              for e in events if e.sync_conflict]
+    lines += [f"⚠️ Unreadable event note: {p.name}" for p, _, _ in errors]
+    return lines
+
+
 def _is_new(when: date, idx: int, last: Posted | None, today: date) -> bool:
     """Covered = not yet reported and not in the future. The last bulletin reported every
     transaction with date <= last.on and txnidx <= last.idx, so anything outside that box
@@ -164,6 +217,8 @@ def render_bulletin(vault: Path, today: date, days: int = 14) -> str:
                  key=lambda b: (b.goal_date, b.title))
     out += [f"{_short_date(b.goal_date)} · {b.title} · {format_amount(b.amount)}" for b in due] \
         or ["No bills due."]
+    if cfg.timezone:
+        out += ["", f"Events in the next {days} days:"] + _event_lines(vault, today, days)
     out += ["", "Covered since last bulletin:"]
     out += _covered(vault, last_posted(vault), today, cfg.shared_account) or ["Nothing new."]
     return "\n".join(out) + "\n"

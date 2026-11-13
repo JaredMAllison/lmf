@@ -237,3 +237,125 @@ def test_old_date_only_log_line_still_parses(vault):
     out = render_bulletin(vault, TODAY)
     # Date-only line: idx unknown, so the old date filter applies.
     assert "Water" in out and "Electric" not in out and "Old late" not in out
+
+
+# ---- events section (Plan 2, Task 5) ----
+from datetime import datetime  # noqa: E402
+
+from household.events import Event, write_event  # noqa: E402
+
+
+def _tz(vault):
+    p = vault / "household.yaml"
+    p.write_text(p.read_text() + "timezone: America/Los_Angeles\n")
+
+
+def _event(vault, title="Block party", start=datetime(2026, 11, 20, 19, 0), **kw):
+    base = dict(path=None, uid=f"{title}@household", title=title, start=start, end=None,
+                all_day=not isinstance(start, datetime), location="", description="",
+                rrule="", status="confirmed", sync_conflict=False)
+    base.update(kw)
+    return write_event(vault, Event(**base))
+
+
+@requires_hledger
+def test_bulletin_lists_events_in_window(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Block party", location="Front yard")
+    _event(vault, "Trash day", start=date(2026, 11, 13))
+    _event(vault, "Far away", start=date(2026, 12, 30))
+    _event(vault, "Past", start=date(2026, 11, 11))
+    out = render_bulletin(vault, TODAY)
+    assert "Events in the next 14 days:" in out
+    assert "Nov 20 7:00 pm · Block party · Front yard" in out
+    assert "Nov 13 · Trash day" in out
+    assert "Far away" not in out and "Past" not in out
+    assert out.index("Trash day") < out.index("Block party")
+    assert out.index("Events in the next") > out.index("Bills in the next")
+
+
+@requires_hledger
+def test_bulletin_no_events(vault):
+    _seed(vault)
+    _tz(vault)
+    assert "Events in the next 14 days:\nNo events." in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_excludes_cancelled(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Called off", status="cancelled")
+    assert "Called off" not in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_expands_weekly_rrule(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Standup", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=WEEKLY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Standup") == 3  # Nov 12, 19, 26 all fall in [today, today+14]
+    assert "Nov 19 9:00 am · Standup" in out
+
+
+@requires_hledger
+def test_bulletin_caps_pathological_rrule(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Spam", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=SECONDLY")
+    assert render_bulletin(vault, TODAY).count("· Spam") == 100
+
+
+@requires_hledger
+def test_bulletin_flags_conflict(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Block party", sync_conflict=True)
+    assert "⚠️ Calendar conflict on Block party (seat to resolve)" in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_running_multiday_listed_once(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Retreat", start=date(2026, 11, 10), end=date(2026, 11, 14))
+    out = render_bulletin(vault, TODAY)
+    assert out.count("Retreat") == 1
+    assert "Nov 10 · Retreat · through Nov 13" in out
+
+
+@requires_hledger
+def test_bulletin_unreadable_event_does_not_break(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Fine", start=date(2026, 11, 13))
+    (vault / "Events" / "broken.md").write_text("no frontmatter here")
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 13 · Fine" in out
+    assert "⚠️ Unreadable event note: broken.md" in out
+
+
+@requires_hledger
+def test_bulletin_bad_rrule_lists_base_and_warns(vault, monkeypatch):
+    # load-time validation already rejects most bad rules; this covers a rule that parses
+    # at load but fails when expanded
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Odd", start=date(2026, 11, 13), rrule="FREQ=WEEKLY")
+
+    def boom(*a, **k):
+        raise ValueError("nope")
+    monkeypatch.setattr("household.bulletin.rrulestr", boom)
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 13 · Odd" in out
+    assert "⚠️ Could not read the repeat rule on Odd" in out
+
+
+@requires_hledger
+def test_bulletin_without_timezone_unchanged(vault):
+    _seed(vault)
+    _event(vault, "Block party")
+    out = render_bulletin(vault, TODAY)
+    assert "Events in the next" not in out and "Block party" not in out
