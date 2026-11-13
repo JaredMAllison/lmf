@@ -39,7 +39,7 @@ Behaviours worth knowing:
 
 ## Run log
 
-Every command appends exactly one JSON line to `<vault>/Logs/household.log` (created on first use): `ts`, `run_id`, `command`, `args`, `status` (`ok`, `refused`, `error`), `exit_code`, `message` and a command-specific `outcome` (amounts, bill stem, reconcile figures, sync report with uids, and on a vdirsyncer failure the `phase`, exit code and last 2000 characters of its stderr). It is append-only and never rewritten. The bulletin text and credentials are never logged. If the log cannot be written, the command prints a one-line warning on stderr and keeps its own exit code. Use it to answer "what ran, and what happened" when something went wrong; `grep '"status": "refused"' Logs/household.log` finds refusals.
+Every command appends exactly one JSON line to `<vault>/Logs/household.log` (created on first use): `ts`, `run_id`, `command`, `args`, `status` (`ok`, `refused`, `error`), `exit_code`, `message` and a command-specific `outcome` (amounts, bill stem, reconcile figures, sync report with uids, and on a vdirsyncer failure the `phase`, exit code and last 2000 characters of its stderr). It is append-only and never rewritten. The bulletin text and credentials are never logged. Long values are clipped (args at 200 characters, messages and stderr at their last 2000). Ctrl-C (KeyboardInterrupt) is not logged. If the log cannot be written, the command prints a one-line warning on stderr and keeps its own exit code. Use it to answer "what ran, and what happened" when something went wrong; `grep '"status": "refused"' Logs/household.log` finds refusals.
 
 ## Adding a member or a category
 

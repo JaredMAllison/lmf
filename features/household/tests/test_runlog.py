@@ -153,14 +153,12 @@ def test_append_run_is_one_utf8_line(tmp_path):
         '{"a": "é", "b": 1}\n'
 
 
-@requires_hledger
 def test_event_add_outcome(vault):
     assert run(vault, "event", "add", "--title", "Party", "--start", "2031-06-01 18:00") == 0
     o = log_lines(vault)[-1]["outcome"]
     assert o["title"] == "Party" and o["uid"]
 
 
-@requires_hledger
 def test_init_logs_into_new_vault(tmp_path):
     target = tmp_path / "new"
     assert main(["init", "--vault", str(target)]) == 0
@@ -248,3 +246,53 @@ def test_calendar_resolve_logged(fake_vdir, monkeypatch):
     rec = log_lines(fake_vdir)[-1]
     assert rec["command"] == "calendar resolve"
     assert rec["outcome"] == {"event": "Party", "keep": "note"}
+
+
+@requires_icalendar
+def test_duplicate_titles_logged_with_correct_uids(fake_vdir, monkeypatch):
+    monkeypatch.setenv("FAKE_VDIR_FAIL_ON", "0")
+    v = str(fake_vdir)
+    for start in ("2031-06-01 18:00", "2031-06-02 18:00"):
+        assert main(["event", "add", "--title", "Party", "--start", start, "--vault", v]) == 0
+    assert main(["calendar", "sync", "--no-network", "--vault", v]) == 0
+    notes = sorted((fake_vdir / "Events").glob("party*.md"))
+    assert len(notes) == 2
+    import re
+    target = next(p for p in notes if "2031-06-02" in p.read_text())
+    uid = re.search(r"^uid: *(\S+)", target.read_text(), re.M).group(1)
+    other = re.search(r"^uid: *(\S+)", next(p for p in notes if p != target).read_text(),
+                      re.M).group(1)
+    assert uid != other
+    target.write_text(target.read_text().replace("18:00", "19:00"))
+    assert main(["calendar", "sync", "--no-network", "--vault", v]) == 0
+    written = log_lines(fake_vdir)[-1]["outcome"]["report"]["ics_written"]
+    assert written == [{"title": "Party", "uid": uid}]
+
+
+def test_surrogate_argv_does_not_change_exit_code(vault, capsys):
+    bad = "bad\udcffbyte"
+    code = main(["event", "add", "--title", bad, "--start", "2031-06-01 18:00",
+                 "--vault", str(vault)])
+    raw = (vault / "Logs" / "household.log").read_bytes()
+    assert raw.endswith(b"\n") and raw.count(b"\n") == 1
+    assert code in (0, 1)
+    assert json.loads(raw)["exit_code"] == code
+
+
+@requires_icalendar
+def test_huge_stderr_is_capped(fake_vdir, monkeypatch, tmp_path):
+    exe = tmp_path / "bin" / "vdirsyncer"
+    exe.write_text(FAKE.replace('echo "boom: remote said no" >&2',
+                                'python3 -c "import sys; sys.stderr.write(\'x\'*10000)"'))
+    monkeypatch.setenv("FAKE_VDIR_FAIL_ON", "1")
+    assert main(["calendar", "sync", "--vault", str(fake_vdir)]) == 1
+    raw = (fake_vdir / "Logs" / "household.log").read_text()
+    rec = json.loads(raw.splitlines()[-1])
+    assert len(rec["message"]) <= 2000 and len(rec["outcome"]["vdirsyncer_stderr"]) <= 2000
+
+
+def test_long_args_are_clipped(vault):
+    assert main(["event", "add", "--title", "T", "--start", "2031-06-01 18:00",
+                 "--description", "d" * 500, "--vault", str(vault)]) == 0
+    d = log_lines(vault)[-1]["args"]["description"]
+    assert len(d) < 230 and d.endswith("…(+300 chars)")

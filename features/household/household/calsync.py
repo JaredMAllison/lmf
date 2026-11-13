@@ -51,6 +51,13 @@ class SyncReport:
     # The state reconcile computed. Saved by reconcile itself unless save=False, in which case
     # the caller saves it (save_state) once the calendar push has succeeded.
     state: dict = field(default_factory=dict, repr=False)
+    # (title, uid) pairs parallel to the title lists above, so the run log can name the exact
+    # event even when titles repeat.
+    pairs: dict = field(default_factory=dict, repr=False)
+
+    def add(self, kind: str, event) -> None:
+        getattr(self, kind).append(event.title)
+        self.pairs.setdefault(kind, []).append((event.title, event.uid))
 
 
 @dataclass
@@ -430,9 +437,9 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         path = write_event(vault, ev)
         note = _parse(path)
         if old is None:
-            report.notes_created.append(note.title)
+            report.add("notes_created", note)
         else:
-            report.notes_recreated.append(note.title)
+            report.add("notes_recreated", note)
             report.warnings.append(f"note for {note.title!r} was deleted; recreated it "
                                    f"from the calendar")
         return _entry(vault, path, note_fields(note), i.data, i.path)
@@ -447,9 +454,9 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
             # Seen on the calendar before, now gone: the calendar deleted it.
             n = _parse(write_event(vault, replace(n, status="cancelled")))
             nf = note_fields(n)
-            report.cancelled.append(n.title)
+            report.add("cancelled", n)
         data, ipath = _write_ics(vault, n, tz, None, _old_seq(old))
-        report.ics_written.append(n.title)
+        report.add("ics_written", n)
         return _entry(vault, n.path, nf, data, ipath)
 
     if_ = canon(i.fields)
@@ -457,7 +464,7 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         if nf == if_:
             return _entry(vault, n.path, nf, i.data, i.path)
         write_event(vault, replace(n, sync_conflict=True))
-        report.conflicts.append(n.title)
+        report.add("conflicts", n)
         return None
 
     # Which side changed is judged on synced fields only: a phone touching an alarm or
@@ -468,15 +475,15 @@ def _sync_one(vault, tz, uid, n: Event | None, i: _Ics | None, old, report) -> d
         if nf == if_:  # also covers a run interrupted after one side was written
             return _entry(vault, n.path, nf, i.data, i.path)
         write_event(vault, replace(n, sync_conflict=True))
-        report.conflicts.append(n.title)
+        report.add("conflicts", n)
         return old
     if note_changed:
         data, ipath = _write_ics(vault, n, tz, i, _old_seq(old))
-        report.ics_written.append(n.title)
+        report.add("ics_written", n)
         return _entry(vault, n.path, nf, data, ipath)
     if ics_changed and nf != if_:
         n = _parse(write_event(vault, _event_from(i.fields, n.path)))
-        report.notes_updated.append(n.title)
+        report.add("notes_updated", n)
         nf = note_fields(n)
     return _entry(vault, n.path, nf, i.data, i.path)
 

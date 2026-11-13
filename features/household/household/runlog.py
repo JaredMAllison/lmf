@@ -15,6 +15,17 @@ LOG_RELPATH = Path("Logs") / "household.log"
 STDERR_TAIL = 2000
 
 
+ARG_MAX = 200
+
+
+def clip(text: str, cap: int) -> str:
+    return text if len(text) <= cap else text[:cap] + f"…(+{len(text) - cap} chars)"
+
+
+def tail(text: str, cap: int = STDERR_TAIL) -> str:
+    return text if len(text) <= cap else text[-cap:]
+
+
 def _plain(value):
     """Make an argparse value JSON-safe: Paths and dates become strings."""
     if isinstance(value, (Path, date, datetime)):
@@ -23,7 +34,9 @@ def _plain(value):
         return [_plain(v) for v in value]
     if isinstance(value, dict):
         return {str(k): _plain(v) for k, v in value.items()}
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if isinstance(value, str):
+        return clip(value, ARG_MAX)
+    if value is None or isinstance(value, (bool, int, float)):
         return value
     return str(value)
 
@@ -49,7 +62,7 @@ class RunLog:
     def record(self, status: str, exit_code: int, message: str = "") -> dict:
         return {"ts": datetime.now().astimezone().isoformat(timespec="seconds"),
                 "run_id": self.run_id, "command": self.command, "args": self.args,
-                "status": status, "exit_code": exit_code, "message": message,
+                "status": status, "exit_code": exit_code, "message": tail(message),
                 "outcome": _plain(self.outcome)}
 
 
@@ -57,10 +70,13 @@ def append_run(vault, record: dict) -> None:
     """Append ONE JSON line to <vault>/Logs/household.log; never rewrites or truncates."""
     path = Path(vault) / LOG_RELPATH
     path.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+    line = (json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n").encode(
+        "utf-8", errors="backslashreplace")
     fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o644)
     try:
-        os.write(fd, line)
+        view = memoryview(line)
+        while view:                    # os.write may write less than asked
+            view = view[os.write(fd, view):]
         os.fsync(fd)
     finally:
         os.close(fd)
@@ -75,7 +91,7 @@ def finish(log: RunLog, vault, status: str, exit_code: int, message: str = "") -
         if not Path(vault).is_dir():       # never create a vault directory just to log into it
             return
         append_run(vault, log.record(status, exit_code, message))
-    except OSError as e:
+    except Exception as e:             # logging must never change or mask a command's result
         print(f"warning: could not write {LOG_RELPATH.as_posix()}: {e}", file=sys.stderr)
 
 

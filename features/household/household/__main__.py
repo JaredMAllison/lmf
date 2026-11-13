@@ -18,11 +18,11 @@ from household.journal import (JournalError, Posting, Transaction, append_transa
 from household.money import MoneyError, parse_amount, parse_balance, validate_text
 from household.reconcile import reconcile
 from household.calsync import (CalSyncError, MassVanishError, SyncReport,
-                               check_local_integrity, clear_pulled, load_notes_tolerant,
+                               check_local_integrity, clear_pulled,
                                prune_pulled, record_pulled, save_seq_floor, save_state)
 from household.calsync import reconcile as calendar_reconcile
 from household.calsync import resolve as calendar_resolve
-from household.runlog import STDERR_TAIL, RunLog, finish, note
+from household.runlog import RunLog, finish, note, tail
 from household.vdir import VdirError, run_vdirsyncer
 
 TEMPLATE = Path(__file__).resolve().parent.parent / "template"
@@ -105,7 +105,6 @@ def cmd_pay(args) -> int:
         mark_paid(bill, when, advance=not args.again)
     except (OSError, ValueError) as e:
         note(args, journal_written=True, bill_updated=False)
-        args.runlog.status = "error"
         print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
               f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
               file=sys.stderr)
@@ -127,6 +126,20 @@ def count_resolved(vault: Path) -> int:
     return sum(1 for ln in text.splitlines() if ln.startswith("- [x]"))
 
 
+def cmd_reconcile(args) -> int:
+    stated = parse_balance(args.balance)
+    on = parse_date(args.date) if args.date else date.today()
+    before = count_resolved(Path(args.vault))
+    r = reconcile(Path(args.vault), stated, on)
+    note(args, stated=str(r.stated), ledger=str(r.computed), matched=r.matched,
+         resolved=count_resolved(Path(args.vault)) - before)
+    if r.matched:
+        print(f"matched: ledger and bank agree at {r.computed} on {on}")
+    else:
+        print(f"not matched: bank {r.stated}, ledger {r.computed}; flagged in Ledger/mismatches.md")
+    return 0
+
+
 def bulletin_counts(text: str) -> dict:
     """Line counts per bulletin section; the text itself is never logged."""
     section, counts = "header", {"flags": 0, "bills": 0, "covered": 0}
@@ -141,20 +154,6 @@ def bulletin_counts(text: str) -> dict:
                                                                            "Nothing new."):
             counts[section] += 1
     return counts
-
-
-def cmd_reconcile(args) -> int:
-    stated = parse_balance(args.balance)
-    on = parse_date(args.date) if args.date else date.today()
-    before = count_resolved(Path(args.vault))
-    r = reconcile(Path(args.vault), stated, on)
-    note(args, stated=str(r.stated), ledger=str(r.computed), matched=r.matched,
-         resolved=count_resolved(Path(args.vault)) - before)
-    if r.matched:
-        print(f"matched: ledger and bank agree at {r.computed} on {on}")
-    else:
-        print(f"not matched: bank {r.stated}, ledger {r.computed}; flagged in Ledger/mismatches.md")
-    return 0
 
 
 def cmd_bulletin(args) -> int:
@@ -270,18 +269,13 @@ def vdir_sync(config: Path, *, discover: bool = False, phase: str = "pull") -> N
 
 def note_vdir_failure(args, e: VdirError) -> None:
     note(args, phase=e.phase, vdirsyncer_exit_code=e.exit_code,
-         vdirsyncer_stderr=(e.stderr or "")[-STDERR_TAIL:])
+         vdirsyncer_stderr=tail(e.stderr or ""))
 
 
-def report_outcome(vault: Path, r: SyncReport) -> dict:
-    """The SyncReport as {list: [{title, uid}]}. The report carries titles only, so uids are
-    looked up from the event notes (None if a title is not found)."""
-    try:
-        notes, _ = load_notes_tolerant(vault)
-        uids = {e.title: e.uid for e in notes}
-    except Exception:                  # a log detail must never fail the sync
-        uids = {}
-    out = {name: [{"title": t, "uid": uids.get(t)} for t in getattr(r, name)]
+def report_outcome(r: SyncReport) -> dict:
+    """The SyncReport for the log: {list: [{title, uid}]} straight from the (title, uid) pairs
+    reconcile recorded; warnings are the report's own strings."""
+    out = {name: [{"title": t, "uid": u} for t, u in r.pairs.get(name, [])]
            for name in ("notes_created", "notes_updated", "ics_written", "cancelled",
                         "conflicts", "notes_recreated")}
     out["warnings"] = list(r.warnings)
@@ -337,7 +331,6 @@ def cmd_calendar_sync(args) -> int:
             vdir_sync(config, discover=True)   # a failure here has touched nothing
         except VdirError as e:
             note_vdir_failure(args, e)
-            args.runlog.status = "error"
             raise
         pulled = names_before - ics_names(vault)
         prune_pulled(vault)                # a file vdirsyncer just brought back is no longer exempt
@@ -352,13 +345,12 @@ def cmd_calendar_sync(args) -> int:
             record_pulled(vault, pulled)   # lets a --force re-run past the integrity check
         raise CalSyncError(f"{e}. Re-run `calendar sync --force` only if those deletions "
                            "are real.") from e
-    note(args, report=report_outcome(vault, report))
+    note(args, report=report_outcome(report))
     if network:
         try:
             vdir_sync(config, phase="push")
         except VdirError as e:
             note_vdir_failure(args, e)
-            args.runlog.status = "error"
             args.runlog.message = str(e)
             print_report(report, False)
             save_seq_floor(vault, report.state)
