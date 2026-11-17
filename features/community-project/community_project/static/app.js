@@ -371,14 +371,33 @@ function taskGroup(id, name, tasks) {
     collapsed ? null : el("ul", { class: "list group-body" }, tasks.map(taskRow)));
 }
 
+const NEW_AREA = "__new__";
+
+// Add a task; if "+ New area…" was picked, create the area first and put the task in it.
+async function addTask(text, areaChoice) {
+  let areaId = areaChoice || null;
+  if (areaChoice === NEW_AREA) {
+    const name = (window.prompt("Name of the new area", "") || "").trim();
+    if (!name) return false;
+    const before = new Set(live("area").map((a) => a.id));
+    if (!(await sendOp("add", { kind: "area", fields: { name } }))) return false;
+    const created = live("area").find((a) => !before.has(a.id));
+    areaId = created ? created.id : null;
+    const sel = document.querySelector('#tiles [data-key="add-task-area"]');
+    if (sel && created) sel.value = created.id;
+  }
+  return sendOp("add", { kind: "task", fields: { text, area_id: areaId } });
+}
+
 function tasksTile() {
   const tasks = ofKind("task", "tasks");
   const groups = [...live("area").map((a) => [a.id, a.name]), [null, "No area"]];
   const openCount = live("task").filter((t) => t.status === "open").length;
   const select = el("select", { "aria-label": "Area", "data-key": "add-task-area" },
-    groups.map(([id, name]) => el("option", { value: id || "", text: name })));
+    groups.map(([id, name]) => el("option", { value: id || "", text: name })),
+    el("option", { value: NEW_AREA, text: "+ New area…" }));
   return tile("tasks", "Tasks", `${openCount} open`, [
-    addForm("add-task", "New task", (v) => sendOp("add", { kind: "task", fields: { text: v, area_id: select.value || null } }), select),
+    addForm("add-task", "New task", (v) => addTask(v, select.value), select),
     groups.map(([id, name]) => {
       const mine = tasks.filter((t) => (t.area_id || null) === id || (id === null && t.area_id && !live("area").some((a) => a.id === t.area_id)));
       if (!mine.length) return null;
