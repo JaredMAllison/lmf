@@ -352,6 +352,25 @@ function taskRow(t) {
       archiveBtn(t)));
 }
 
+// One collapsible section per room. Starts collapsed like the tiles; opening is remembered per device.
+function taskGroup(id, name, tasks) {
+  const key = `g:${id || "none"}`;
+  const collapsed = state.collapsed[key] !== false;
+  const live_ = tasks.filter((t) => !t.archived);
+  const done = live_.filter((t) => t.status === "done").length;
+  const toggle = () => {
+    state.collapsed[key] = !collapsed;
+    store(`cp.collapsed.${PID}`, JSON.stringify(state.collapsed));
+    render();
+  };
+  return el("section", { class: `group ${collapsed ? "collapsed" : ""}` },
+    el("button", { type: "button", class: "group-head", "aria-expanded": String(!collapsed), onclick: toggle },
+      el("span", { class: "chev", "aria-hidden": "true", text: collapsed ? "▸" : "▾" }),
+      el("span", { class: "group-name", text: name }),
+      el("span", { class: `group-count ${live_.length && done === live_.length ? "all" : ""}`, text: `${done} of ${live_.length} done` })),
+    collapsed ? null : el("ul", { class: "list group-body" }, tasks.map(taskRow)));
+}
+
 function tasksTile() {
   const tasks = ofKind("task", "tasks");
   const groups = [...live("area").map((a) => [a.id, a.name]), [null, "No area"]];
@@ -363,7 +382,7 @@ function tasksTile() {
     groups.map(([id, name]) => {
       const mine = tasks.filter((t) => (t.area_id || null) === id || (id === null && t.area_id && !live("area").some((a) => a.id === t.area_id)));
       if (!mine.length) return null;
-      return [el("p", { class: "group-title", text: name }), el("ul", { class: "list" }, mine.map(taskRow))];
+      return taskGroup(id, name, mine);
     }),
     archivedToggle("tasks"),
   ]);

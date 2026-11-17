@@ -119,6 +119,17 @@ input { flex: 1 1 180px; }
 .item.archived { opacity: .55; }
 .meta { color: var(--muted); font-size: .88rem; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.group { border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; overflow: hidden; }
+.group-head {
+  width: 100%; display: flex; align-items: center; gap: 10px; text-align: left;
+  border: none; border-radius: 0; background: var(--soft); padding: 0 12px; min-height: 48px;
+}
+.group:not(.collapsed) .group-head { border-bottom: 1px solid var(--line); }
+.group .chev { width: 1em; color: var(--muted); }
+.group-name { flex: 1; font-weight: 650; overflow-wrap: anywhere; }
+.group-count { color: var(--muted); font-size: .9rem; white-space: nowrap; }
+.group-count.all { color: var(--pass); font-weight: 650; }
+.group-body { padding: 0 12px; }
 .group-title { margin: 14px 0 2px; color: var(--muted); font-size: .9rem; font-weight: 650; }
 .group-title:first-child { margin-top: 0; }
 
