@@ -11,6 +11,9 @@ const state = {
   name: null,
   collapsed: {},
   showArchived: {},
+  pendingRender: false, // a poll brought changes while someone was typing
+  failedPolls: 0,
+  lastOk: null,
 };
 
 // ---------- small helpers ----------
@@ -71,7 +74,7 @@ async function fetchBoard(since) {
   return r.json();
 }
 
-async function sendOp(op, args) {
+async function sendOp(op, args, opts) {
   if (!state.name) { openPicker(); return false; }
   let r;
   try {
@@ -85,6 +88,7 @@ async function sendOp(op, args) {
     return false;
   }
   const body = await r.json().catch(() => ({}));
+  markOnline();
   if (r.ok) {
     state.board = body.board;
     render();
@@ -93,7 +97,9 @@ async function sendOp(op, args) {
   if (r.status === 409 && body.current) {
     const i = state.board.items.findIndex((x) => x.id === body.current.id);
     if (i >= 0) state.board.items[i] = body.current;
-    toast("Someone just changed this. Here's the latest.");
+    render();
+    if (opts && opts.onConflict) opts.onConflict(body.current);
+    else toast("Someone just changed this. Here's the latest.");
     refresh();
     return false;
   }
@@ -102,12 +108,36 @@ async function sendOp(op, args) {
   return false;
 }
 
+function typing() {
+  const a = document.activeElement;
+  return !!a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && !!a.closest("#tiles");
+}
+
+function markOnline() {
+  state.failedPolls = 0;
+  state.lastOk = new Date();
+  document.getElementById("netState").hidden = true;
+}
+
 async function refresh() {
+  if (state.pendingRender && !typing()) render(); // backstop if focusout was missed
   try {
     const b = await fetchBoard(state.board ? state.board.version : undefined);
-    if (!b.unchanged) { state.board = b; render(); }
+    markOnline();
+    if (!b.unchanged) {
+      state.board = b;
+      // Rebuilding the tiles under someone's thumb drops the phone keyboard; wait until they leave the field.
+      if (typing()) state.pendingRender = true;
+      else render();
+    }
   } catch (e) {
-    if (!state.board) document.getElementById("title").textContent = e.message;
+    if (!state.board) { document.getElementById("title").textContent = e.message; return; }
+    state.failedPolls += 1;
+    if (state.failedPolls >= 2) {
+      const n = document.getElementById("netState");
+      n.textContent = `Offline. Last updated ${state.lastOk ? timeLabel(state.lastOk.toISOString()) : "a while ago"}`;
+      n.hidden = false;
+    }
   }
 }
 
@@ -161,25 +191,39 @@ function archiveBtn(item) {
 }
 
 function editBtn(item, field, label) {
+  const save = (text) => {
+    const cur = byId(item.id);
+    sendOp("edit", { id: item.id, rev: cur.rev, fields: { [field]: text } }, {
+      onConflict: (latest) => {
+        const again = window.prompt(`Someone changed this while you were editing. It now says: “${latest[field]}”. Save your version?`, text);
+        if (again !== null && again.trim() && again.trim() !== latest[field]) save(again.trim());
+      },
+    });
+  };
   return el("button", {
     type: "button", class: "small", text: label || "Edit",
     onclick: () => {
       const v = window.prompt("Edit", item[field]);
-      if (v !== null && v.trim() && v !== item[field]) sendOp("edit", { id: item.id, rev: item.rev, fields: { [field]: v.trim() } });
+      if (v !== null && v.trim() && v.trim() !== item[field]) save(v.trim());
     },
   });
+}
+
+// Clear the box before sending so the re-render can't copy the sent text back
+// (a second tap would add a duplicate); on failure put the text back.
+async function submitText(key, onSubmit) {
+  const box = () => document.querySelector(`#tiles [data-key="${key}"]`);
+  const v = box().value.trim();
+  if (!v) return;
+  box().value = "";
+  if (!(await onSubmit(v)) && box() && !box().value) box().value = v;
 }
 
 function addForm(key, placeholder, onSubmit, extra) {
   const input = el("input", { maxlength: "500", placeholder, "data-key": key });
   return el("form", {
     class: "row",
-    onsubmit: async (e) => {
-      e.preventDefault();
-      const v = input.value.trim();
-      if (!v) return;
-      if (await onSubmit(v)) input.value = "";
-    },
+    onsubmit: (e) => { e.preventDefault(); submitText(key, onSubmit); },
   }, input, extra || null, el("button", { type: "submit", text: "Add" }));
 }
 
@@ -339,10 +383,9 @@ function questionsTile() {
           el("span", { text: a.text }), el("span", { class: "meta", text: ` · ${a.created_by}` }))),
         q.resolved || q.archived ? null : el("form", {
           class: "row",
-          onsubmit: async (e) => {
+          onsubmit: (e) => {
             e.preventDefault();
-            const v = input.value.trim();
-            if (v && await sendOp("add", { kind: "answer", fields: { question_id: q.id, text: v } })) input.value = "";
+            submitText(`answer-${q.id}`, (v) => sendOp("add", { kind: "answer", fields: { question_id: q.id, text: v } }));
           },
         }, input, el("button", { type: "submit", text: "Answer" })),
         el("div", { class: "actions" },
@@ -393,6 +436,7 @@ function logisticsTile() {
 function render() {
   const b = state.board;
   if (!b) return;
+  state.pendingRender = false;
   document.title = b.title;
   document.getElementById("title").textContent = b.title;
   document.getElementById("whoBtn").textContent = state.name ? `You are ${state.name} (change)` : "Pick your name";
@@ -481,6 +525,9 @@ async function boot() {
   document.getElementById("logBtn").addEventListener("click", openLog);
   document.getElementById("logClose").addEventListener("click", () => { document.getElementById("log").hidden = true; });
   document.getElementById("logTile").addEventListener("change", renderLog);
+  document.getElementById("tiles").addEventListener("focusout", () => {
+    setTimeout(() => { if (state.pendingRender && !typing()) { state.pendingRender = false; render(); } }, 0);
+  });
   document.getElementById("logWho").addEventListener("change", renderLog);
 
   await refresh();

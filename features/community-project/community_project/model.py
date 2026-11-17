@@ -168,9 +168,19 @@ def _as_tuple(types) -> tuple:
     return types if isinstance(types, tuple) else (types,)
 
 
+def _encodable(val: str) -> bool:
+    try:
+        val.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _check_text(key: str, val, allow_empty: bool = False) -> None:
     if not isinstance(val, str):
         return
+    if not _encodable(val):
+        raise OpError(400, f"'{key}' contains characters that can't be saved")
     if len(val) > TEXT_MAX:
         raise OpError(400, f"'{key}' is longer than {TEXT_MAX} characters")
     if not allow_empty and key in ("text", "name") and not val.strip():
@@ -277,13 +287,15 @@ def _op_add(b, who, key, args, now):
 
 def _op_edit(b, who, key, args, now):
     item = _get(b, args.get("id"))
+    if item["kind"] not in EDITABLE:
+        raise OpError(400, f"a {item['kind']} can't be edited; archive it and add a new one")
     _check_rev(item, args)
     allowed = {k: v for k, v in ADD_FIELDS[item["kind"]].items() if k in EDITABLE[item["kind"]]}
     fields = _validate_fields(b, item["kind"], args.get("fields"), allowed, partial=True)
     before = _snap(item)
     item.update(fields)
     _touch(item, now)
-    if "area_id" in fields and fields["area_id"] != before.get("area_id") and _is_open_task(item):
+    if "area_id" in fields and fields["area_id"] != before.get("area_id") and item["kind"] == "task" and not item["archived"]:
         _supersede(b, item["area_id"], now)
     return [_entry(now, who, "edit", item, before)]
 
@@ -424,6 +436,8 @@ def apply_op(board: dict, who: str, op: str, args: dict, now: str) -> list[dict]
     if not isinstance(who, str) or not who.strip():
         raise OpError(400, "pick a name first")
     who = who.strip()
+    if not _encodable(who):
+        raise OpError(400, "that name contains characters that can't be saved")
     if len(who) > NAME_MAX:
         raise OpError(400, f"names are at most {NAME_MAX} characters")
     if op not in OPS:

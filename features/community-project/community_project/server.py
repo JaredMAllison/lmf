@@ -52,6 +52,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "CommunityProject/1"
     store: Store  # set on the subclass by make_server
     lock: threading.Lock
+    timeout = 10  # seconds a client may stall mid-request before the socket is dropped
 
     # --- plumbing -----------------------------------------------------------
 
@@ -169,20 +170,27 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             raise HttpError(411, "Content-Length required") from None
+        if length < 0:
+            raise HttpError(400, "bad Content-Length")
         if length > MAX_BODY:
             self.close_connection = True
             raise HttpError(413, "request too large")
         try:
             body = json.loads(self.rfile.read(length))
-        except (json.JSONDecodeError, UnicodeDecodeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
             raise HttpError(400, "body must be JSON") from None
+        except (TimeoutError, OSError):
+            self.close_connection = True
+            raise HttpError(408, "request body arrived too slowly") from None
         if not isinstance(body, dict):
             raise HttpError(400, "body must be a JSON object")
         return body
 
 
-def make_server(store: Store, host: str, port: int) -> ThreadingHTTPServer:
-    handler = type("BoundHandler", (Handler,), {"store": store, "lock": threading.Lock()})
+def make_server(store: Store, host: str, port: int, request_timeout: float = 10) -> ThreadingHTTPServer:
+    handler = type("BoundHandler", (Handler,), {
+        "store": store, "lock": threading.Lock(), "timeout": request_timeout,
+    })
     server = ThreadingHTTPServer((host, port), handler)
     server.daemon_threads = True
     return server

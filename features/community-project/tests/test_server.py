@@ -224,3 +224,48 @@ def test_cli_new_creates_project(tmp_path):
         cwd=FEATURE_ROOT, capture_output=True, text=True,
     )
     assert r2.returncode != 0 and "exists" in r2.stderr
+
+
+# --- final-review fixes ------------------------------------------------------
+
+import socket
+import time
+
+
+def _raw(base, data, wait=3.0):
+    host, port = base[len("http://"):].split(":")
+    s = socket.create_connection((host, int(port)), timeout=wait)
+    s.sendall(data)
+    start = time.monotonic()
+    try:
+        resp = s.recv(4096)
+    except socket.timeout:
+        resp = b"TIMEOUT"
+    s.close()
+    return resp, time.monotonic() - start
+
+
+def test_negative_content_length_400(srv):
+    base, _ = srv
+    resp, _ = _raw(base, b"POST /api/projects/spring-clean/ops HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n")
+    assert resp.startswith(b"HTTP/1.0 400")
+
+
+def test_short_body_times_out_not_hangs(tmp_path):
+    store = Store(tmp_path)
+    store.create(seed_board({"id": "p", "title": "P", "deadline": "2999-01-01T00:00"}, NOW))
+    server = make_server(store, "127.0.0.1", 0, request_timeout=0.5)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        resp, took = _raw(f"http://127.0.0.1:{server.server_address[1]}",
+                          b"POST /api/projects/p/ops HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{\"who\"")
+        assert resp != b"TIMEOUT" and took < 2.5
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_deeply_nested_json_400(srv):
+    base, _ = srv
+    code, _, _ = req(base, "/api/projects/spring-clean/ops", raw=b"[" * 15000)
+    assert code == 400

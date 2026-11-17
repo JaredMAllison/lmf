@@ -249,3 +249,34 @@ def test_view_includes_status_and_involved(board):
     v = view(board)
     assert v["area_status"][a["id"]] == "not_ready"
     assert v["area_involved"][a["id"]] == ["bob"]
+
+
+# --- final-review fixes ------------------------------------------------------
+
+def test_edit_review_is_400_not_crash(board):
+    a = _area(board)
+    _finish_all(board, "alice")
+    r = apply_op(board, "bob", "review", {"area_id": a["id"], "verdict": "pass", "note": ""}, NOW)[0]
+    with pytest.raises(OpError) as ex:
+        apply_op(board, "bob", "edit", {"id": r["item_id"], "rev": 1, "fields": {"note": "x"}}, NOW)
+    assert ex.value.status == 400
+
+
+def test_lone_surrogate_text_rejected(board):
+    with pytest.raises(OpError) as ex:
+        apply_op(board, "alice", "add", {"kind": "task", "fields": {"text": "bad \ud800", "area_id": None}}, NOW)
+    assert ex.value.status == 400
+    with pytest.raises(OpError) as ex:
+        apply_op(board, "al\ud800", "claim", {"id": _tasks(board)[0]["id"]}, NOW)
+    assert ex.value.status == 400
+
+
+def test_move_done_task_in_clears_pass(board):
+    a = _area(board)
+    _finish_all(board, "alice")
+    apply_op(board, "bob", "review", {"area_id": a["id"], "verdict": "pass", "note": ""}, NOW)
+    t = apply_op(board, "carol", "add", {"kind": "task", "fields": {"text": "Elsewhere", "area_id": None}}, NOW)[0]
+    apply_op(board, "carol", "complete", {"id": t["item_id"]}, NOW)
+    item = _item(board, t["item_id"])
+    apply_op(board, "carol", "edit", {"id": item["id"], "rev": item["rev"], "fields": {"area_id": a["id"]}}, NOW)
+    assert area_status(board, a["id"]) == "needs_review"

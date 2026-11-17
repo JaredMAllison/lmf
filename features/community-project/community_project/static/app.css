@@ -78,6 +78,7 @@ input { flex: 1 1 180px; }
 .top-row.sub { margin-top: 4px; }
 .countdown { font-weight: 700; font-variant-numeric: tabular-nums; }
 .countdown.soon { color: var(--fail); }
+.net { margin: 6px 0 0; color: var(--fail); font-weight: 650; font-size: .92rem; }
 .who { background: transparent; border: none; color: var(--muted); padding: 0; text-decoration: underline; }
 
 /* tiles */
