@@ -162,7 +162,7 @@ function setName(n) {
 // ---------- tiles ----------
 
 function tile(key, title, count, bodyKids, extraClass) {
-  const collapsed = !!state.collapsed[key];
+  const collapsed = state.collapsed[key] !== false; // tiles start collapsed
   const toggle = () => {
     state.collapsed[key] = !collapsed;
     store(`cp.collapsed.${PID}`, JSON.stringify(state.collapsed));
@@ -314,8 +314,8 @@ function areasTile() {
         }) : null));
   });
   return tile("areas", "Areas & reviews", `${passing}/${live("area").length} passing`, [
-    el("ul", { class: "list" }, rows),
     addForm("add-area", "New area (e.g. Garage)", (v) => sendOp("add", { kind: "area", fields: { name: v } })),
+    el("ul", { class: "list" }, rows),
     archivedToggle("areas"),
   ]);
 }
@@ -359,12 +359,12 @@ function tasksTile() {
   const select = el("select", { "aria-label": "Area", "data-key": "add-task-area" },
     groups.map(([id, name]) => el("option", { value: id || "", text: name })));
   return tile("tasks", "Tasks", `${openCount} open`, [
+    addForm("add-task", "New task", (v) => sendOp("add", { kind: "task", fields: { text: v, area_id: select.value || null } }), select),
     groups.map(([id, name]) => {
       const mine = tasks.filter((t) => (t.area_id || null) === id || (id === null && t.area_id && !live("area").some((a) => a.id === t.area_id)));
       if (!mine.length) return null;
       return [el("p", { class: "group-title", text: name }), el("ul", { class: "list" }, mine.map(taskRow))];
     }),
-    addForm("add-task", "New task", (v) => sendOp("add", { kind: "task", fields: { text: v, area_id: select.value || null } }), select),
     archivedToggle("tasks"),
   ]);
 }
@@ -373,6 +373,7 @@ function questionsTile() {
   const qs = ofKind("question", "questions");
   const open = live("question").filter((q) => !q.resolved).length;
   return tile("questions", "Open questions", open, [
+    addForm("add-question", "Ask a question", (v) => sendOp("add", { kind: "question", fields: { text: v } })),
     el("ul", { class: "list" }, qs.map((q) => {
       const answers = state.board.items.filter((a) => a.kind === "answer" && a.question_id === q.id && (state.showArchived.questions || !a.archived));
       const input = el("input", { maxlength: "500", placeholder: "Answer", "data-key": `answer-${q.id}` });
@@ -392,7 +393,6 @@ function questionsTile() {
           el("button", { type: "button", class: "small", text: q.resolved ? "Reopen" : "Resolve", onclick: () => sendOp("resolve", { id: q.id, resolved: !q.resolved }) }),
           editBtn(q, "text"), archiveBtn(q)));
     })),
-    addForm("add-question", "Ask a question", (v) => sendOp("add", { kind: "question", fields: { text: v } })),
     archivedToggle("questions"),
   ]);
 }
@@ -401,6 +401,7 @@ function suppliesTile() {
   const items = ofKind("supply", "supplies");
   const needed = live("supply").filter((s) => s.status === "needed").length;
   return tile("supplies", "Supplies needed", needed, [
+    addForm("add-supply", "Something we need", (v) => sendOp("add", { kind: "supply", fields: { text: v } })),
     el("ul", { class: "list" }, items.map((s) => {
       const got = s.status === "got";
       return el("li", { class: `item ${got ? "done" : ""} ${s.archived ? "archived" : ""}` },
@@ -414,7 +415,6 @@ function suppliesTile() {
             el("div", { class: "meta", text: got ? `Got by ${s.got_by}` : `Added by ${s.created_by}` }))),
         el("div", { class: "actions" }, editBtn(s, "text"), archiveBtn(s)));
     })),
-    addForm("add-supply", "Something we need", (v) => sendOp("add", { kind: "supply", fields: { text: v } })),
     archivedToggle("supplies"),
   ]);
 }
@@ -422,11 +422,11 @@ function suppliesTile() {
 function logisticsTile() {
   const notes = ofKind("note", "logistics");
   return tile("logistics", "Day-of logistics", null, [
+    addForm("add-note", "Who's home, pets, who walks them through…", (v) => sendOp("add", { kind: "note", fields: { text: v } })),
     el("ul", { class: "list" }, notes.map((n) => el("li", { class: `item ${n.archived ? "archived" : ""}` },
       el("div", { class: "text", text: n.text }),
       el("div", { class: "meta", text: `${n.created_by} · ${timeLabel(n.updated_at)}` }),
       el("div", { class: "actions" }, editBtn(n, "text"), archiveBtn(n))))),
-    addForm("add-note", "Who's home, pets, who walks them through…", (v) => sendOp("add", { kind: "note", fields: { text: v } })),
     archivedToggle("logistics"),
   ]);
 }
