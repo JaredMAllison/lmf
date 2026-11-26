@@ -8,6 +8,7 @@ import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlsplit
+import re
 
 from household.config import load_config
 from household.mdrender import render, split_sections
@@ -30,6 +31,16 @@ td,th{border-color:#555}}
 """
 
 esc = html.escape
+
+
+def valid_base_url(raw) -> str | None:
+    """The reader's base URL if it is http(s) with a host and nothing risky; else None (path only)."""
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if not re.fullmatch(r"https?://[^\s<>\"'`/?#]+(/[^\s<>\"'`?#]*)?", raw):
+        return None
+    return raw.rstrip("/")
 
 
 def page(title: str, body: str, status_nav: bool = True) -> str:
@@ -85,6 +96,17 @@ def sops_page(sops, q: str, retired: bool) -> str:
     return page("SOPs", "".join(out))
 
 
+def drop_title_line(text: str) -> str:
+    """Remove only the first non-blank line, and only when it is the `# title` heading."""
+    lines = text.splitlines(keepends=True)
+    for i, ln in enumerate(lines):
+        if ln.strip():
+            if ln.startswith("# "):
+                del lines[i]
+            break
+    return "".join(lines)
+
+
 def sop_page(sop, base_url: str | None) -> str:
     path = sop_href(sop)
     link = esc((base_url + path) if base_url else path, quote=True)
@@ -92,7 +114,7 @@ def sop_page(sop, base_url: str | None) -> str:
     everyone, rest = [], []
     for heading, text in split_sections(sop.body):
         if heading is None:
-            text = "".join(ln for ln in text.splitlines(keepends=True) if not ln.startswith("# "))
+            text = drop_title_line(text)
             if text.strip():
                 rest.append(text)
         elif heading.strip().lower() == "for everyone":
@@ -155,9 +177,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _base_url(self) -> str | None:
         try:
-            return load_config(self.vault).sop_reader_url
+            raw = load_config(self.vault).sop_reader_url
         except Exception:                      # a broken config only means no full link
             return None
+        return valid_base_url(raw)
 
     def _route(self) -> tuple[int, str]:
         parts = urlsplit(self.path)

@@ -74,10 +74,7 @@ def load_config(vault: Path) -> Config:
     if vdir is not None and (not isinstance(vdir, str) or not vdir.strip()
                              or "\n" in vdir or "\0" in vdir):
         raise ConfigError("vdirsyncer_config must be a file path")
-    reader = data.get("sop_reader_url")
-    if reader is not None and (not isinstance(reader, str)
-                               or not re.fullmatch(r"https?://[^\s<>\"'`]+", reader.strip())):
-        raise ConfigError("sop_reader_url must be an http(s) address such as http://gretchen.lan:7860")
+    reader = data.get("sop_reader_url")   # cosmetic: not validated here, the web layer checks it
     return Config(
         members=list(members),
         seat_holder=seat,
@@ -85,5 +82,5 @@ def load_config(vault: Path) -> Config:
         shared_account=shared,
         timezone=tz,
         vdirsyncer_config=vdir.strip() if vdir else None,
-        sop_reader_url=reader.strip().rstrip("/") if reader else None,
+        sop_reader_url=reader if isinstance(reader, str) and reader.strip() else None,
     )

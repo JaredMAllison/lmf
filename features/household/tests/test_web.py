@@ -242,10 +242,25 @@ def test_serve_logs_exactly_one_startup_line(sopvault):
     assert rec["command"] == "serve" and rec["status"] == "ok"
 
 
-@pytest.mark.parametrize("bad", ["javascript:alert(1)", "http://x/\"><script>", "gretchen.lan"])
-def test_config_rejects_bad_sop_reader_url(sopvault, bad):
-    from household.config import ConfigError, load_config
+@pytest.mark.parametrize("bad", ["gretchen.lan:7860", "javascript:alert(1)", "http://x/\"><script>", "ftp://h"])
+def test_bad_sop_reader_url_is_path_only_and_not_an_error(sopvault, bad):
+    from household.config import load_config
     with (sopvault / "household.yaml").open("a") as f:
         f.write(f"sop_reader_url: {bad!r}\n")
-    with pytest.raises(ConfigError, match="sop_reader_url"):
-        load_config(sopvault)
+    load_config(sopvault)                      # money commands must not be stopped by it
+    srv, t, url = run_server(sopvault)
+    try:
+        status, body, _ = get(url + "/sop/laundry")
+    finally:
+        srv.shutdown(); srv.server_close(); t.join(5)
+    assert status == 200 and 'value="/sop/laundry"' in body
+    assert "<script>" not in body and "javascript:" not in body
+
+
+def test_preamble_keeps_everything_but_the_title_line(server, sopvault):
+    put(sopvault, "pre.md", "---\ntitle: Pre Title\ndomain: home\n---\n# Pre Title\n\n"
+                            "```\n# keep this comment\n```\n\n# Other\n\n"
+                            "## For everyone\n1. Do it.\n")
+    _, body, _ = get(server + "/sop/pre")
+    assert "keep this comment" in body and "Other" in body
+    assert body.count("Pre Title") == 2        # <title> and the one h1; the source title line is dropped
