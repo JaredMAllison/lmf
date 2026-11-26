@@ -42,9 +42,12 @@ def load_sops(vault: Path) -> list[Sop]:
         return []
     sops = []
     for path in root.iterdir():
-        if path.name.startswith(("_", ".")) or path.suffix != ".md" or not path.is_file():
+        if path.name.startswith(("_", ".")) or path.suffix != ".md":
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue  # unreadable file or broken symlink: skip it, list the rest
         fm, body = split_frontmatter(text)
         sops.append(Sop(
             name=path.name,

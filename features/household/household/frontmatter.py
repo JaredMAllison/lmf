@@ -15,7 +15,7 @@ def split_frontmatter(text: str) -> tuple[dict, str]:
     body = text[m.end():]
     try:
         data = yaml.safe_load(m.group(1) or "") or {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         return {}, body
     if not isinstance(data, dict):
         return {}, body

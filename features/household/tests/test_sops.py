@@ -101,3 +101,18 @@ def test_find_sop_exact_name_only(vault):
     assert find_sop(sops, "a.md").name == "a.md"
     assert find_sop(sops, "../household") is None
     assert find_sop(sops, "a") is None
+
+
+def test_load_survives_impossible_date(vault):
+    isolate(vault)
+    write(vault, "d.md", "---\nupdated: 2026-13-45\n---\n# Dated\n")
+    write(vault, "e.md", "# Fine\n")
+    sops = load_sops(vault)
+    assert [(s.title, s.domain) for s in sops] == [("Dated", "Other"), ("Fine", "Other")]
+
+
+def test_load_skips_broken_symlink(vault):
+    isolate(vault)
+    write(vault, "ok.md", "# Ok\n")
+    (vault / "SOPs" / "dangling.md").symlink_to(vault / "nowhere.md")
+    assert [s.name for s in load_sops(vault)] == ["ok.md"]
