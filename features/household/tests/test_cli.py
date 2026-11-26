@@ -255,3 +255,29 @@ def test_template_gitignore_keeps_machine_state_out_of_git(tmp_path):
     from household.__main__ import main
     assert main(["init", "--vault", str(tmp_path / "v")]) == 0
     assert (tmp_path / "v" / ".gitignore").is_file()
+
+
+MOOT_SECTIONS = ["Members Present", "Minutes", "Resolutions", "Reminders",
+                 "Plenary", "Outputs & Next Steps"]
+
+
+def test_moot_template_has_house_sections_in_order():
+    text = (FEATURE_ROOT / "template" / "Moot" / "_moot-template.md").read_text()
+    heads = [l[3:].strip() for l in text.splitlines() if l.startswith("## ")]
+    assert heads == MOOT_SECTIONS
+    front = text.split("---")[1]
+    for key in ["title:", "type:", "date:", "source:", "tags:"]:
+        assert key in front, key
+    assert "verbatim" in text.lower()
+
+
+def test_moot_template_name_marks_it_as_a_template():
+    names = [p.name for p in (FEATURE_ROOT / "template" / "Moot").glob("*.md")]
+    assert names == ["_moot-template.md"]
+
+
+def test_init_handles_path_with_space(tmp_path):
+    target = tmp_path / "Pax Keep"
+    r = run_cli("init", "--vault", str(target))
+    assert r.returncode == 0, r.stderr
+    assert (target / "Moot" / "_moot-template.md").exists()
