@@ -116,3 +116,33 @@ def test_load_skips_broken_symlink(vault):
     write(vault, "ok.md", "# Ok\n")
     (vault / "SOPs" / "dangling.md").symlink_to(vault / "nowhere.md")
     assert [s.name for s in load_sops(vault)] == ["ok.md"]
+
+
+def test_load_skips_fifo_without_hanging(vault):
+    import os
+    import threading
+    isolate(vault)
+    write(vault, "ok.md", "# Ok\n")
+    os.mkfifo(vault / "SOPs" / "pipe.md")
+    result = []
+    t = threading.Thread(target=lambda: result.append(load_sops(vault)), daemon=True)
+    t.start()
+    t.join(timeout=5)
+    assert not t.is_alive(), "load_sops hung on a FIFO"
+    assert [s.name for s in result[0]] == ["ok.md"]
+
+
+def test_load_skips_unreadable_file(vault):
+    import os
+    import pytest
+    isolate(vault)
+    write(vault, "ok.md", "# Ok\n")
+    write(vault, "locked.md", "# Locked\n")
+    locked = vault / "SOPs" / "locked.md"
+    locked.chmod(0)
+    try:
+        if os.access(locked, os.R_OK):
+            pytest.skip("running as root; chmod 000 is still readable")
+        assert [s.name for s in load_sops(vault)] == ["ok.md"]
+    finally:
+        locked.chmod(0o644)

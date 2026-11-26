@@ -44,6 +44,8 @@ def load_sops(vault: Path) -> list[Sop]:
     for path in root.iterdir():
         if path.name.startswith(("_", ".")) or path.suffix != ".md":
             continue
+        if not path.is_file():  # directories, FIFOs (read would block), broken symlinks
+            continue
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
