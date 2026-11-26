@@ -120,3 +120,59 @@ def test_split_sections():
 def test_split_sections_ignores_fenced_heading():
     md = "## One\n```\n## not\n```\n"
     assert [h for h, _ in split_sections(md)] == ["One"]
+
+
+# --- autolinked SOP citations -------------------------------------------------
+
+def test_bare_sop_path_is_autolinked():
+    out = render("See SOPs/calendar.md for details.")
+    assert '<a href="/sop/calendar">SOPs/calendar.md</a>' in out
+
+
+def test_bare_sop_path_with_anchor_is_autolinked():
+    out = render("Jump to SOPs/other.md#steps-3 now.")
+    assert '<a href="/sop/other#steps-3">SOPs/other.md#steps-3</a>' in out
+
+
+def test_sop_path_at_sentence_end_links_without_the_period():
+    out = render("Read SOPs/calendar.md.")
+    assert '<a href="/sop/calendar">SOPs/calendar.md</a>.' in out
+
+
+def test_code_span_that_is_only_a_sop_path_links_around_code():
+    out = render("See `SOPs/calendar.md` and `SOPs/a.md#steps-1`.")
+    assert '<a href="/sop/calendar"><code>SOPs/calendar.md</code></a>' in out
+    assert '<a href="/sop/a#steps-1"><code>SOPs/a.md#steps-1</code></a>' in out
+
+
+def test_code_span_with_other_content_is_not_linked():
+    out = render("Run `cat SOPs/calendar.md` first.")
+    assert "<a " not in out and "<code>cat SOPs/calendar.md</code>" in out
+
+
+def test_no_autolink_inside_fenced_code():
+    out = render("```\nSOPs/calendar.md\n```")
+    assert "<a " not in out
+
+
+def test_no_autolink_inside_existing_markdown_link_label():
+    out = render("[the SOPs/calendar.md page](SOPs/calendar.md)")
+    assert out.count("<a ") == 1
+    assert '<a href="/sop/calendar">the SOPs/calendar.md page</a>' in out
+
+
+def test_no_autolink_when_embedded_in_longer_tokens():
+    for text in ("x/SOPs/a.md", "SOPs/a.mdx", "fooSOPs/a.md", "../SOPs/a.md"):
+        assert "<a " not in render(text), text
+
+
+def test_placeholder_with_angle_brackets_is_not_linked_and_stays_escaped():
+    out = render("Write SOPs/<name>.md#steps-3 and `SOPs/<name>.md`.")
+    assert "<a " not in out
+    assert "SOPs/&lt;name&gt;.md" in out and "<name>" not in out
+
+
+def test_tables_are_wrapped_for_horizontal_scroll():
+    out = render("| a | b |\n| --- | --- |\n| 1 | 2 |\n")
+    assert out.startswith('<div class="tablewrap"><table>')
+    assert out.endswith("</table></div>")

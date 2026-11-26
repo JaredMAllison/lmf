@@ -146,3 +146,26 @@ def test_load_skips_unreadable_file(vault):
         assert [s.name for s in load_sops(vault)] == ["ok.md"]
     finally:
         locked.chmod(0o644)
+
+
+def test_status_is_normalised_so_retired_is_case_and_space_insensitive(vault):
+    isolate(vault)
+    for i, s in enumerate(["Retired", "RETIRED", " retired ", "active"]):
+        write(vault, f"s{i}.md", f"---\ntitle: S{i}\nstatus: {s}\n---\nBody\n")
+    sops = load_sops(vault)
+    assert [s.status for s in sops] == ["retired", "retired", "retired", "active"]
+    assert [s.name for s in group_by_domain(sops)[0][1]] == ["s3.md"]
+    assert search(sops, "body") and [h.sop.name for h in search(sops, "body")] == ["s3.md"]
+
+
+def test_non_utf8_file_names_are_skipped(vault):
+    import os
+    isolate(vault)
+    write(vault, "ok.md", "# Ok\n")
+    try:
+        fd = os.open(os.fsencode(vault / "SOPs") + b"/caf\xe9.md", os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+    except OSError:
+        import pytest
+        pytest.skip("filesystem refuses non-UTF-8 names")
+    assert [s.name for s in load_sops(vault)] == ["ok.md"]

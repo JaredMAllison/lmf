@@ -36,6 +36,11 @@ def _text(value) -> str | None:
     return str(value)
 
 
+def _status(value) -> str | None:
+    text = _text(value)
+    return text.strip().lower() or None if text else None
+
+
 def load_sops(vault: Path) -> list[Sop]:
     root = Path(vault) / "SOPs"
     if not root.is_dir():
@@ -43,6 +48,10 @@ def load_sops(vault: Path) -> list[Sop]:
     sops = []
     for path in root.iterdir():
         if path.name.startswith(("_", ".")) or path.suffix != ".md":
+            continue
+        try:
+            path.name.encode("utf-8")
+        except UnicodeEncodeError:  # non-UTF-8 file name: cannot be addressed or shown safely
             continue
         if not path.is_file():  # directories, FIFOs (read would block), broken symlinks
             continue
@@ -56,7 +65,7 @@ def load_sops(vault: Path) -> list[Sop]:
             title=_text(fm.get("title")) or _heading_title(body) or path.stem,
             domain=_text(fm.get("domain")) or OTHER,
             updated=_text(fm.get("updated")),
-            status=_text(fm.get("status")),
+            status=_status(fm.get("status")),
             body=body,
         ))
     return sorted(sops, key=lambda s: s.name)

@@ -18,6 +18,7 @@ _LINK = re.compile(r"\[([^\]]+)\]\(([^\s)]+)\)")
 _BOLD = re.compile(r"\*\*(.+?)\*\*")
 _ITALIC = re.compile(r"\*([^*\s](?:[^*]*[^*\s])?)\*")
 _VAULT = re.compile(r"^SOPs/([A-Za-z0-9_-]+)\.md(#[A-Za-z0-9_-]+)?$")
+_CITE = re.compile(r"(?<![\w/.\-])SOPs/([A-Za-z0-9_-]+)\.md(?:#([a-z0-9-]+))?(?![\w\-])")
 _ANCHOR = re.compile(r"^#[A-Za-z0-9_-]*$")
 _HTTP = re.compile(r"^https?://[^\s<>\"']+$")
 
@@ -45,6 +46,15 @@ def _href(target: str) -> str | None:
     return None
 
 
+def _cite_href(m: re.Match) -> str:
+    return f"/sop/{m.group(1)}" + (f"#{m.group(2)}" if m.group(2) else "")
+
+
+def _autolink(escaped: str) -> str:
+    """Link bare `SOPs/<name>.md[#anchor]` citations in escaped, non-code text."""
+    return _CITE.sub(lambda m: f'<a href="{_cite_href(m)}">{m.group(0)}</a>', escaped)
+
+
 def _emphasis(escaped: str) -> str:
     escaped = _BOLD.sub(r"<strong>\1</strong>", escaped)
     return _ITALIC.sub(r"<em>\1</em>", escaped)
@@ -53,7 +63,7 @@ def _emphasis(escaped: str) -> str:
 def _links_and_emphasis(escaped: str) -> str:
     out, pos = [], 0
     for m in _LINK.finditer(escaped):
-        out.append(_emphasis(escaped[pos:m.start()]))
+        out.append(_emphasis(_autolink(escaped[pos:m.start()])))
         label = _emphasis(m.group(1))
         href = _href(html.unescape(m.group(2)))
         if href is None:
@@ -61,7 +71,7 @@ def _links_and_emphasis(escaped: str) -> str:
         else:
             out.append(f'<a href="{html.escape(href, quote=True)}">{label}</a>')
         pos = m.end()
-    out.append(_emphasis(escaped[pos:]))
+    out.append(_emphasis(_autolink(escaped[pos:])))
     return "".join(out)
 
 
@@ -69,9 +79,16 @@ def _inline(text: str) -> str:
     escaped = html.escape(text, quote=True)
     parts = _CODE.split(escaped)
     return "".join(
-        f"<code>{p[1:-1]}</code>" if i % 2 else _links_and_emphasis(p)
+        _code_span(p[1:-1]) if i % 2 else _links_and_emphasis(p)
         for i, p in enumerate(parts)
     )
+
+
+def _code_span(escaped: str) -> str:
+    m = _CITE.fullmatch(escaped)
+    if m:
+        return f'<a href="{_cite_href(m)}"><code>{escaped}</code></a>'
+    return f"<code>{escaped}</code>"
 
 
 def _cells(line: str) -> list[str]:
@@ -139,7 +156,8 @@ def render(markdown: str, used_ids: set[str] | None = None) -> str:
             while i < len(lines) and lines[i].lstrip().startswith("|"):
                 rows.append("<tr>" + "".join(f"<td>{_inline(c)}</td>" for c in _cells(lines[i])) + "</tr>")
                 i += 1
-            out.append(f"<table><thead><tr>{head}</tr></thead><tbody>{''.join(rows)}</tbody></table>")
+            out.append(f'<div class="tablewrap"><table><thead><tr>{head}</tr></thead>'
+                       f"<tbody>{''.join(rows)}</tbody></table></div>")
             continue
         para = [line.strip()]
         i += 1

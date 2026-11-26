@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -264,3 +265,70 @@ def test_preamble_keeps_everything_but_the_title_line(server, sopvault):
     _, body, _ = get(server + "/sop/pre")
     assert "keep this comment" in body and "Other" in body
     assert body.count("Pre Title") == 2        # <title> and the one h1; the source title line is dropped
+
+
+def test_non_utf8_file_name_does_not_break_the_list(sopvault):
+    try:
+        fd = os.open(os.fsencode(sopvault / "SOPs") + b"/caf\xe9.md", os.O_CREAT | os.O_WRONLY)
+        os.close(fd)
+    except OSError:
+        pytest.skip("filesystem refuses non-UTF-8 names")
+    srv, t, url = run_server(sopvault)
+    try:
+        status, body, _ = get(url + "/sops")
+    finally:
+        srv.shutdown(); srv.server_close(); t.join(5)
+    assert status == 200 and "Laundry Room" in body and "Petty Cash Book" in body
+
+
+def test_send_survives_surrogates_in_body():
+    from household.web import Handler
+
+    class Fake:
+        command = "GET"
+        def __init__(self): self.out = b""; self.wfile = self
+        def write(self, d): self.out = d
+        def send_response(self, c): pass
+        def send_header(self, k, v): pass
+        def end_headers(self): pass
+    f = Fake()
+    Handler._send(f, 200, "a\udce9b")
+    assert f.out.decode("utf-8") == "a?b"
+
+
+def test_retired_status_is_case_insensitive(sopvault):
+    put(sopvault, "shout.md", "---\ntitle: Shouty Old\nstatus: Retired\n---\n"
+        "## For everyone\n1. Zorp the gate.\n")
+    srv, t, url = run_server(sopvault)
+    try:
+        _, listing, _ = get(url + "/sops")
+        _, found, _ = get(url + "/sops?q=zorp")
+        _, page_, _ = get(url + "/sop/shout")
+    finally:
+        srv.shutdown(); srv.server_close(); t.join(5)
+    assert "Shouty Old" not in listing and "Shouty Old" not in found
+    assert "Retired." in page_ and 'class="retired"' in page_
+
+
+def test_sop_page_autolinks_bare_citation(sopvault):
+    put(sopvault, "cites.md", "---\ntitle: Cites\n---\n## For everyone\n1. See SOPs/other.md#steps-1 first.\n")
+    srv, t, url = run_server(sopvault)
+    try:
+        _, body, _ = get(url + "/sop/cites")
+    finally:
+        srv.shutdown(); srv.server_close(); t.join(5)
+    assert 'href="/sop/other#steps-1"' in body
+
+
+def test_copy_button_has_selection_fallback_and_no_interpolation(server):
+    _, body, _ = get(server + "/sop/laundry")
+    assert "Selected — press and hold to copy" in body
+    handler = body.split('<button type="button" onclick="', 1)[1].split('">Copy link', 1)[0]
+    assert "/sop/laundry" not in handler and "laundry" not in handler
+    assert "navigator.clipboard" in handler
+
+
+def test_page_css_scrolls_wide_tables_and_wraps_code(server):
+    _, body, _ = get(server + "/sop/laundry")
+    assert ".tablewrap{overflow-x:auto" in body
+    assert "overflow-wrap:anywhere" in body

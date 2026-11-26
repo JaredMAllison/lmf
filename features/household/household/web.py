@@ -22,7 +22,8 @@ input[type=search]{flex:1;font:inherit;padding:.5rem}button{font:inherit;padding
 .meta{color:#555;font-size:.9rem}.retired{background:#fff3cd;border:1px solid #d4a600;padding:.6rem;margin:1rem 0}
 .divider{border-top:3px solid #888;margin-top:2rem}.empty{background:#f2f2f2;padding:.6rem}
 .hit{margin:.2rem 0 .8rem 1rem;color:#333;font-size:.95rem}
-code,pre{background:#f2f2f2}pre{padding:.6rem;overflow-x:auto}table{border-collapse:collapse}
+code,pre{background:#f2f2f2}code{overflow-wrap:anywhere}pre{padding:.6rem;overflow-x:auto}
+.tablewrap{overflow-x:auto}table{border-collapse:collapse}
 td,th{border:1px solid #bbb;padding:.3rem .5rem}.link{display:flex;gap:.5rem;margin:.8rem 0}
 .link input{flex:1;font:inherit;padding:.4rem}
 @media (prefers-color-scheme:dark){body{background:#161616;color:#eee}a{color:#7db7ff}
@@ -31,6 +32,14 @@ td,th{border-color:#555}}
 """
 
 esc = html.escape
+
+# Fixed strings only: the link text is read from the DOM at runtime, never interpolated.
+# navigator.clipboard exists only on https/localhost, so on a plain-http LAN page we fall
+# back to selecting the text and telling the reader how to copy it by hand.
+COPY_JS = ("var i=document.getElementById('lnk'),n=document.getElementById('cpnote');i.select();"
+           "function f(){n.textContent='Selected — press and hold to copy'}"
+           "if(navigator.clipboard){try{navigator.clipboard.writeText(i.value)"
+           ".then(function(){n.textContent='Copied'},f)}catch(e){f()}}else{f()}")
 
 
 def valid_base_url(raw) -> str | None:
@@ -129,8 +138,8 @@ def sop_page(sop, base_url: str | None) -> str:
                    'in use. Do not follow it.</div>')
     out.append('<div class="link"><input id="lnk" readonly aria-label="Link to this SOP" '
                f'value="{link}" onfocus="this.select()">'
-               '<button type="button" onclick="var i=document.getElementById(\'lnk\');i.select();'
-               "if(navigator.clipboard){navigator.clipboard.writeText(i.value)}\">Copy link</button></div>")
+               '<button type="button" onclick="'
+               + COPY_JS + '">Copy link</button> <span id="cpnote" class="meta" role="status"></span></div>')
     if everyone:
         out.extend(render(t, used) for t in everyone)
     else:
@@ -164,7 +173,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _send(self, code: int, body: str, extra=None):
-        data = body.encode("utf-8")
+        data = body.encode("utf-8", errors="replace")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("X-Content-Type-Options", "nosniff")
