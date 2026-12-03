@@ -1,0 +1,12 @@
+{
+  "id": "spring-clean",
+  "title": "Spring clean",
+  "deadline": "2026-01-03T09:00",
+  "roster": ["alice", "bob", "carol"],
+  "areas": [
+    {"name": "Kitchen", "tasks": ["Wipe counters", "Mop floor"]}
+  ],
+  "supplies": ["Trash bags"],
+  "questions": ["Who lets the visitor in?"],
+  "notes": ["Pets go in the back room"]
+}
