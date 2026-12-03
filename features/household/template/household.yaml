@@ -1,0 +1,13 @@
+# Example values. Replace with your household's members.
+members:
+  - alice
+  - bob
+  - carol
+seat_holder: alice        # the member currently holding the Household Administrator seat
+categories:
+  - utilities
+  - rent
+  - vehicles
+  - maintenance
+  - groceries
+shared_account: assets:shared-checking
