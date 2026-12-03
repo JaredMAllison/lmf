@@ -1,0 +1,1167 @@
+# Marlin vault-schema registry (LMF spec 005).
+# Drafted by `vault-schema seed` against Marlin commit b3e30f6, then curated per plan Task 10.
+# To be installed at the vault root as vault-schema.yaml in plan B.
+schema_version: 1
+exclude:
+- _backup
+- Private
+- Claude
+families:
+  work:
+    description: Something to do, or a container of things to do
+  companion:
+    description: A file that exists because a project exists (ADR-021 tiers)
+  decision:
+    description: A recorded architectural choice
+  thought:
+    description: Jared's own ideas at some rigor level (ADR-053 ladder)
+  record:
+    description: A dated account of what happened
+  source:
+    description: A captured external artifact or utterance
+  thing:
+    description: Something that exists in the world
+  delivery:
+    description: Content staged to leave the vault
+  system:
+    description: The prosthetic describing itself
+field_groups:
+  provenance:
+    author:
+      type: text
+      meaning: who did the write+save (ADR-047)
+    drafted_by:
+      type: text
+      meaning: who wrote the note prose when not the author (ADR-047)
+    seed:
+      type: text
+      meaning: whose idea seeded the note
+types:
+  memory:
+    family: system
+    match:
+    - System/Memory/*
+    groups:
+    - provenance
+    fields:
+      name:
+        type: text
+      description:
+        type: text
+      metadata:
+        type: map
+    legacy:
+      fields:
+        type: metadata.type
+  skill:
+    family: system
+    match:
+    - System/Skills/*
+    groups:
+    - provenance
+    fields:
+      name:
+        type: text
+      description:
+        type: text
+  adl-log:
+    family: record
+    groups:
+    - provenance
+    fields:
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  adr:
+    family: decision
+    folder: Decisions/
+    groups:
+    - provenance
+    fields:
+      aliases:
+        type: text
+        list: true
+      date:
+        type: date
+        required: true
+      parent_adr:
+        type: text
+        list: true
+      project:
+        type: text
+        required: true
+        meaning: namespace display name, not a link (spec open question)
+      status:
+        type: enum
+        values:
+        - accepted
+        - deprecated
+        - lost
+        - proposed
+        - superseded
+        required: true
+      superseded-by:
+        type: text
+      superseded_by:
+        type: text
+      supersedes:
+        type: text
+      supersedes_clause:
+        type: text
+      supersedes_scope:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  adr-pointer:
+    family: decision
+    folder: Decisions/
+    groups:
+    - provenance
+    fields:
+      canonical:
+        type: text
+        required: true
+      date:
+        type: date
+        required: true
+      status:
+        type: enum
+        values:
+        - accepted
+        - proposed
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  analysis:
+    family: system
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      project:
+        type: link
+        to:
+        - project
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  application:
+    family: work
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+        required: true
+      org:
+        type: text
+        required: true
+      remote:
+        type: bool
+        required: true
+      role:
+        type: text
+        required: true
+      salary:
+        type: text
+        required: true
+      status:
+        type: enum
+        values:
+        - submitted
+        required: true
+      submitted:
+        type: date
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  assessment:
+    family: work
+    groups:
+    - provenance
+    fields:
+      assessed:
+        type: date
+        required: true
+      org:
+        type: text
+        required: true
+      posted:
+        type: date
+      project:
+        type: text
+        required: true
+      remote:
+        type: text
+        required: true
+      requisition:
+        type: text
+      role:
+        type: text
+        required: true
+      salary_posted:
+        type: text
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+      verdict:
+        type: text
+        required: true
+  audit:
+    family: system
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      status:
+        type: enum
+        values:
+        - preserved
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  daily:
+    family: record
+    folder: Daily/
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+      date:
+        type: date
+      provenance:
+        type: text
+      span_end:
+        type: date
+      status:
+        type: enum
+        values:
+        - backfilled
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+  dashboard:
+    family: system
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  document:
+    family: system
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      related:
+        type: link
+        to:
+        - project
+        - task
+        list: true
+        required: true
+      status:
+        type: enum
+        values:
+        - observation
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  essay:
+    family: thought
+    folder: Essays/
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      related:
+        type: link
+        to:
+        - essay
+        - image
+        - insight
+        - project
+        - quote
+        list: true
+      status:
+        type: enum
+        values:
+        - draft
+        - foundational
+        - living
+        - raw-capture
+        - scaffolding
+        - seed
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  fix:
+    family: work
+    groups:
+    - provenance
+    fields:
+      component:
+        type: text
+        required: true
+      diagnosed_by:
+        type: text
+        required: true
+      id:
+        type: text
+        required: true
+      project:
+        type: link
+        to:
+        - project
+        required: true
+      reported:
+        type: date
+        required: true
+      resolved:
+        type: date
+        required: true
+      severity:
+        type: text
+        required: true
+      status:
+        type: enum
+        values:
+        - resolved
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  handoff:
+    family: system
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+        required: true
+      note:
+        type: text
+        required: true
+      status:
+        type: enum
+        values:
+        - active
+        required: true
+      title:
+        type: text
+        required: true
+  hardware:
+    family: thing
+    folder: Hardware/
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+        required: true
+      device:
+        type: text
+      model:
+        type: text
+      os:
+        type: text
+      role:
+        type: text
+        required: true
+      scope:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+      updated:
+        type: date
+  home_vault:
+    family: system
+    groups:
+    - provenance
+    fields:
+      frame:
+        type: text
+        required: true
+      instance:
+        type: text
+        required: true
+      lmf:
+        type: text
+        required: true
+      operator:
+        type: text
+        required: true
+      vault:
+        type: text
+        required: true
+  image:
+    family: source
+    folder: Images/
+    groups:
+    - provenance
+    fields:
+      captured_by:
+        type: text
+      date:
+        type: date
+        required: true
+      file_path:
+        type: text
+        required: true
+        list: true
+      source:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+    legacy:
+      names:
+      - image-stub
+  index:
+    family: companion
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+      project:
+        type: link
+        to:
+        - project
+      review_status:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+      updated:
+        type: date
+        required: true
+  insight:
+    family: thought
+    folder: Insights/
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+      related:
+        type: link
+        to:
+        - essay
+        - memory
+        - insight
+        - project
+        - quote
+        - thinking
+        list: true
+      source:
+        type: link
+        to:
+        - daily
+        - project
+        - quote
+      status:
+        type: enum
+        values:
+        - draft
+        - proposed
+        - hypothesis
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+    legacy:
+      values:
+        status:
+          draft — awaiting examination: draft
+          cruft: operator decision pending
+      fields:
+        created: date
+  journal:
+    family: record
+    groups:
+    - provenance
+    fields:
+      context:
+        type: text
+        required: true
+      created:
+        type: date
+        required: true
+      project:
+        type: link
+        to:
+        - project
+        required: true
+      status:
+        type: enum
+        values:
+        - reference
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  learning:
+    family: thought
+    folder: Learning/
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+      date:
+        type: date
+      domain:
+        type: text
+      learned:
+        type: date
+      priority:
+        type: text
+      source:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  moot:
+    family: record
+    folder: Daily/
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      source:
+        type: text
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  note:
+    family: source
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      file_path:
+        type: text
+      source_filename:
+        type: text
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  outbox:
+    family: delivery
+    folder: Outbox/
+    groups:
+    - provenance
+    fields:
+      contributors:
+        type: text
+        list: true
+      created:
+        type: date
+        required: true
+      destination:
+        type: text
+        required: true
+      mychart_send:
+        type: text
+      note:
+        type: text
+      pages:
+        type: number
+      print_attempt:
+        type: text
+      printed:
+        type: text
+      references:
+        type: link
+        to:
+        - outbox
+      related:
+        type: text
+      rendered:
+        type: text
+      reprinted:
+        type: text
+      revised:
+        type: date
+      revision_note:
+        type: text
+      sent:
+        type: date
+      status:
+        type: enum
+        values:
+        - pending
+        - sent
+        - done
+        required: true
+      superseded_by:
+        type: text
+      supersedes:
+        type: text
+      tags:
+        type: text
+        list: true
+      title:
+        type: text
+        required: true
+      updated:
+        type: date
+      version:
+        type: number
+    legacy:
+      values:
+        status:
+          printed: operator decision pending (in use, undocumented)
+          superseded: operator decision pending (in use, undocumented)
+          draft: operator decision pending (in use, undocumented)
+          retired: operator decision pending (in use, undocumented)
+  person:
+    family: thing
+    folder: People/
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+      dob:
+        type: date
+      relation:
+        type: text
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  pet:
+    family: thing
+    groups:
+    - provenance
+    fields:
+      breed:
+        type: text
+        required: true
+      color:
+        type: text
+        required: true
+      owners:
+        type: text
+        required: true
+      sex:
+        type: text
+        required: true
+      species:
+        type: text
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  profile:
+    family: system
+    groups:
+    - provenance
+    fields:
+      attention_profile:
+        type: text
+        required: true
+      household_size:
+        type: text
+        required: true
+      init_date:
+        type: date
+        required: true
+      instance_name:
+        type: text
+        required: true
+      operator_name:
+        type: text
+        required: true
+      primary_need:
+        type: text
+        required: true
+      title:
+        type: text
+        required: true
+      trust_profile:
+        type: text
+        required: true
+      work_separate:
+        type: bool
+        required: true
+  project:
+    family: work
+    folder: Projects/
+    groups:
+    - provenance
+    fields:
+      activated:
+        type: date
+      aliases:
+        type: text
+        list: true
+      brief:
+        type: text
+      completed:
+        type: date
+      created:
+        type: date
+      dashboard:
+        type: bool
+      goal_date:
+        type: text
+      modified:
+        type: date
+      priority:
+        type: text
+      project:
+        type: text
+      reconstructed:
+        type: date
+      reconstruction_source:
+        type: text
+      roadmap:
+        type: link
+        to:
+        - project
+      status:
+        type: enum
+        values:
+        - active
+        - complete
+        - on-hold
+        - evergreen
+        - mothballed
+      tags:
+        type: text
+        list: true
+      tier:
+        type: text
+      title:
+        type: text
+    legacy:
+      values:
+        status:
+          open: operator decision pending
+          proposed: operator decision pending
+  project-changelog:
+    family: companion
+    groups:
+    - provenance
+    fields:
+      project:
+        type: link
+        to:
+        - project
+        required: true
+      reviewed:
+        type: bool
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+      updated:
+        type: date
+    legacy:
+      names:
+      - changelog
+  project-roadmap:
+    family: companion
+    groups:
+    - provenance
+    fields:
+      project:
+        type: link
+        to:
+        - project
+        required: true
+      reviewed:
+        type: bool
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+      updated:
+        type: date
+        required: true
+    legacy:
+      names:
+      - roadmap
+  quote:
+    family: source
+    folder: Quotes/
+    fields:
+      author:
+        type: text
+        required: true
+        meaning: the speaker (vault convention; split pending, spec open question)
+      date:
+        type: date
+        required: true
+      drafted_by:
+        type: text
+      related:
+        type: link
+        to:
+        - insight
+        - quote
+        - thinking
+        - memory
+        list: true
+      source:
+        type: text
+        list: true
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  reading:
+    family: thing
+    folder: Reading/
+    fields:
+      author:
+        type: text
+        required: true
+        meaning: creator of the work
+      created:
+        type: date
+      drafted_by:
+        type: text
+      medium:
+        type: text
+        required: true
+      narrator:
+        type: text
+      seed:
+        type: text
+      source:
+        type: link
+        to:
+        - task
+      started:
+        type: date
+      status:
+        type: enum
+        values:
+        - listening
+        - reading
+        - to-read
+        - watching
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  reference:
+    family: system
+    groups:
+    - provenance
+    fields:
+      context:
+        type: text
+      created:
+        type: date
+        required: true
+      project:
+        type: link
+        to:
+        - project
+      status:
+        type: enum
+        values:
+        - active
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  seed:
+    family: system
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date
+        required: true
+      source:
+        type: text
+      status:
+        type: enum
+        values:
+        - seed
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  system-doc:
+    family: system
+    groups:
+    - provenance
+    fields:
+      created:
+        type: date
+      date:
+        type: date
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+  task:
+    family: work
+    folder: Tasks/
+    groups:
+    - provenance
+    fields:
+      absorbed_by:
+        type: link
+        to:
+        - task
+      adr:
+        type: link
+        to:
+        - adr-pointer
+      aliases:
+        type: text
+        list: true
+      available_from:
+        type: date
+      cancelled:
+        type: date
+      captured:
+        type: date
+      completed:
+        type: date
+      context:
+        type: text
+        list: true
+      created:
+        type: date
+      duration:
+        type: text
+      end_time:
+        type: text
+      goal_date:
+        type: date
+      mode:
+        type: text
+      mothballed:
+        type: date
+      priority:
+        type: text
+      priority_note:
+        type: text
+      project:
+        type: text
+      recurrence:
+        type: text
+      retargeted:
+        type: date
+      retargeted_2:
+        type: date
+      start_time:
+        type: text
+      started:
+        type: date
+      status:
+        type: enum
+        values:
+        - queued
+        - active
+        - waiting
+        - done
+        - cancelled
+        - mothballed
+        required: true
+      tags:
+        type: text
+        list: true
+      title:
+        type: text
+        required: true
+      ttf_id:
+        type: text
+    legacy:
+      values:
+        status:
+          deferred: queued + available_from (ADR-061)
+  thinking:
+    family: thought
+    folder: Thinking/
+    groups:
+    - provenance
+    fields:
+      captured:
+        type: date
+      created:
+        type: date
+      related:
+        type: link
+        to:
+        - essay
+        - hardware
+        - insight
+        - project
+        - quote
+        - task
+        - thinking
+        - memory
+        list: true
+      source:
+        type: text
+      status:
+        type: enum
+        values:
+        - open
+        - parked
+        - seed
+        required: true
+      tags:
+        type: text
+        list: true
+        required: true
+      title:
+        type: text
+        required: true
+    legacy:
+      fields:
+        date: created
+  take:
+    family: thought
+    folder: Takes/
+    groups:
+    - provenance
+    fields:
+      date:
+        type: date

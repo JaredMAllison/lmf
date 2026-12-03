@@ -1,0 +1,51 @@
+schema_version: 1
+exclude: [Private]
+families:
+  work: {description: "Things to do"}
+  thought: {description: "Ideas at some rigor level"}
+  source: {description: "Captured external artifacts"}
+  system: {description: "The prosthetic describing itself"}
+field_groups:
+  provenance:
+    author: {type: text, meaning: "who did the write+save"}
+types:
+  memory:
+    family: system
+    match: ["System/Memory/*"]
+    fields:
+      name: {type: text}
+      description: {type: text}
+      metadata: {type: map}
+    legacy:
+      fields: {type: metadata.type}
+  task:
+    family: work
+    folder: Tasks/
+    groups: [provenance]
+    fields:
+      status: {type: enum, values: [queued, active, waiting, done, cancelled, mothballed], required: true}
+      project: {type: link, to: [project]}
+      created: {type: date}
+    legacy:
+      values:
+        status: {deferred: "queued + available_from (ADR-061)"}
+  project:
+    family: work
+    folder: Projects/
+    fields:
+      status: {type: enum, values: [active, complete, on-hold, evergreen, mothballed], required: true}
+  thinking:
+    family: thought
+    folder: Thinking/
+    groups: [provenance]
+    fields:
+      created: {type: date}
+    legacy:
+      fields: {date: created}
+  image:
+    family: source
+    folder: Images/
+    fields:
+      file_path: {type: text}
+    legacy:
+      names: [image-stub]
