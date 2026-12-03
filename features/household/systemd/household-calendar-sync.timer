@@ -1,0 +1,11 @@
+# User timer. Copy next to household-calendar-sync.service in ~/.config/systemd/user/.
+[Unit]
+Description=Household calendar sync, every 15 minutes
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=household-calendar-sync.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+# User unit. Copy to ~/.config/systemd/user/ and replace the two placeholders:
+#   <lmf>   a dedicated LMF checkout or worktree kept on main (not a development checkout:
+#           the timer runs whatever code is checked out there against the real calendar)
+#   <vault> this household vault's folder (absolute path)
+# Never add --force here: a refusal is meant to stop the timer and wait for a person.
+[Unit]
+Description=Household calendar sync (notes <-> calendar, via vdirsyncer)
+
+[Service]
+Type=oneshot
+WorkingDirectory=<lmf>/features/household
+ExecStart=/usr/bin/python3 -m household calendar sync --vault <vault>

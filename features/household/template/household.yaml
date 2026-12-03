@@ -11,3 +11,6 @@ categories:
   - maintenance
   - groceries
 shared_account: assets:shared-checking
+# Calendar sync (optional; needed only for `calendar` commands).
+# timezone: America/Los_Angeles      # IANA name; naive event times are local time here
+# vdirsyncer_config: vdirsyncer.conf # relative to the vault, or an absolute path

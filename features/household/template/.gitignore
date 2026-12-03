@@ -1,0 +1,6 @@
+# Machine-local calendar bookkeeping (see SETUP.md, "Git"). Not committed, so a git restore
+# can never bring back an old copy. Do not delete Events/.sync-state.json by hand either: a
+# missing state never overwrites anything, but every changed event becomes a conflict.
+Events/.sync-state.json
+Events/.pulled-deletions.json
+Events/.sync.lock

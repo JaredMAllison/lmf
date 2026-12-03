@@ -2,6 +2,7 @@
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 
@@ -20,6 +21,8 @@ class Config:
     seat_holder: str
     categories: list[str] = field(default_factory=list)
     shared_account: str = "assets:shared-checking"
+    timezone: str | None = None            # IANA name; required only by calendar commands
+    vdirsyncer_config: str | None = None   # path relative to the vault, or absolute
 
 
 def load_config(vault: Path) -> Config:
@@ -57,9 +60,24 @@ def load_config(vault: Path) -> Config:
     if not isinstance(shared, str) or not ACCOUNT_RE.fullmatch(shared):
         raise ConfigError(f"invalid shared_account {shared!r}: use lowercase segments "
                           "separated by ':' (e.g. assets:shared-checking)")
+    tz = data.get("timezone")
+    if tz is not None:
+        if not isinstance(tz, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)*", tz):
+            raise ConfigError(f"invalid timezone {tz!r}: use an IANA name such as America/Los_Angeles")
+        try:
+            ZoneInfo(tz)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as e:
+            raise ConfigError(f"unknown timezone {tz!r}: use an IANA name such as "
+                              "America/Los_Angeles") from e
+    vdir = data.get("vdirsyncer_config")
+    if vdir is not None and (not isinstance(vdir, str) or not vdir.strip()
+                             or "\n" in vdir or "\0" in vdir):
+        raise ConfigError("vdirsyncer_config must be a file path")
     return Config(
         members=list(members),
         seat_holder=seat,
         categories=list(categories),
         shared_account=shared,
+        timezone=tz,
+        vdirsyncer_config=vdir.strip() if vdir else None,
     )
