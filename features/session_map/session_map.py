@@ -11,7 +11,10 @@ Spec: docs/superpowers/specs/2026-12-03-session-map-design.md
 """
 from __future__ import annotations
 
+import argparse
+import json
 import re
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -241,3 +244,102 @@ def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int]) -> int:
     for p, _ in list_open(directory):
         close_map(p, now)
     return len(lines)
+
+
+# --- Command line ----------------------------------------------------------------
+
+PROG = "session_map.py"
+
+
+def _hook_session_id(stdin_text: str) -> str | None:
+    """Session id from Claude Code's hook JSON, or None if absent, unparsable, or unsafe."""
+    try:
+        data = json.loads(stdin_text) if stdin_text.strip() else {}
+    except ValueError:
+        return None
+    sid = data.get("session_id") if isinstance(data, dict) else None
+    return sid if isinstance(sid, str) and valid_session_id(sid) else None
+
+
+def start_context(directory: Path, session_id: str | None) -> str:
+    """What the start hook tells the assistant. Exact copy is pinned by the plan."""
+    sid = f" --session-id {session_id}" if session_id else ""
+    new_cmd = f'{PROG} --dir {directory} new --assistant "<name>"{sid}'
+    if session_id:
+        bound = find_by_session(directory, session_id)
+        if bound is not None:
+            return (f"Session map: continuing {bound.stem} ({bound}). "
+                    "Keep it current per the session-map convention.")
+    maps = list_open(directory)
+    if not maps:
+        return f"Session map: none open. Start one silently at the first substantive exchange: {new_cmd}"
+    lines = ["Session map: open maps exist. Ask the operator once: continue one, or start new?"]
+    lines += [summary_line(m) for _, m in maps]
+    lines.append(f"Bind with: {PROG} --dir {directory} bind <MAP_ID>{sid}")
+    lines.append(f"New with: {new_cmd}")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog=PROG, description="Session map: one Markdown map per chat.")
+    ap.add_argument("--dir", required=True, type=Path, help="the instance's maps directory")
+    ap.add_argument("--now", help='override the clock, "YYYY-MM-DD HH:MM" (tests)')
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("start", help="start-hook context; reads optional hook JSON on stdin")
+    p_new = sub.add_parser("new", help="create the next map for today")
+    p_new.add_argument("--assistant", required=True)
+    p_new.add_argument("--session-id")
+    p_bind = sub.add_parser("bind", help="bind a session to an open map")
+    p_bind.add_argument("map_id")
+    p_bind.add_argument("--session-id", required=True)
+    sub.add_parser("items", help="list open lines for the closing sweep")
+    p_sweep = sub.add_parser("sweep", help="send open lines to the inbox and close all open maps")
+    p_sweep.add_argument("--inbox", required=True, type=Path)
+    p_sweep.add_argument("--skip", default="", help="comma-separated item numbers to leave out")
+    args = ap.parse_args(argv)
+    now = datetime.strptime(args.now, TIME_FMT) if args.now else datetime.now()
+
+    if args.cmd == "start":
+        # Never block a session: any failure becomes a one-line notice and exit 0.
+        try:
+            print(start_context(args.dir, _hook_session_id(sys.stdin.read())))
+        except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
+            print(f"Session map: unavailable ({e})")
+        return 0
+
+    if args.cmd == "new":
+        print(create_next(args.dir, now, args.assistant, args.session_id))
+        return 0
+
+    if args.cmd == "bind":
+        if not valid_map_id(args.map_id) or not valid_session_id(args.session_id):
+            print("bind: invalid map id or session id", file=sys.stderr)
+            return 2
+        path = args.dir / f"{args.map_id}.md"
+        if path not in [p for p, _ in list_open(args.dir)]:
+            print(f"bind: no open map {args.map_id}", file=sys.stderr)
+            return 2
+        bind_session(path, args.session_id, now)
+        print(path)
+        return 0
+
+    if args.cmd == "items":
+        for n, it in enumerate(open_items(args.dir), 1):
+            print(f"{n}. [{it.map_id}] ({it.section}) {it.text}")
+        return 0
+
+    if args.cmd == "sweep":
+        try:
+            skip = {int(x) for x in args.skip.split(",") if x.strip()}
+        except ValueError:
+            print("sweep: --skip takes numbers like 1,3", file=sys.stderr)
+            return 2
+        closing = len(list_open(args.dir))
+        written = sweep(args.dir, args.inbox, now, skip)
+        print(f"swept {written} lines, closed {closing} maps")
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
