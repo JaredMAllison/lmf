@@ -1,6 +1,6 @@
 # Session Map: design
 
-**Feature:** `010-session-map` · **Status:** design, awaiting operator approval · **Date:** 2026-12-03
+**Feature:** `010-session-map` · **Status:** approved by the operator 2026-12-03 · **Date:** 2026-12-03
 
 ## Intent
 
