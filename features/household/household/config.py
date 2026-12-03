@@ -23,6 +23,7 @@ class Config:
     shared_account: str = "assets:shared-checking"
     timezone: str | None = None            # IANA name; required only by calendar commands
     vdirsyncer_config: str | None = None   # path relative to the vault, or absolute
+    sop_reader_url: str | None = None      # base URL of the SOP reader, shown as a copyable link
 
 
 def load_config(vault: Path) -> Config:
@@ -73,6 +74,7 @@ def load_config(vault: Path) -> Config:
     if vdir is not None and (not isinstance(vdir, str) or not vdir.strip()
                              or "\n" in vdir or "\0" in vdir):
         raise ConfigError("vdirsyncer_config must be a file path")
+    reader = data.get("sop_reader_url")   # cosmetic: not validated here, the web layer checks it
     return Config(
         members=list(members),
         seat_holder=seat,
@@ -80,4 +82,5 @@ def load_config(vault: Path) -> Config:
         shared_account=shared,
         timezone=tz,
         vdirsyncer_config=vdir.strip() if vdir else None,
+        sop_reader_url=reader if isinstance(reader, str) and reader.strip() else None,
     )

@@ -1,0 +1,16 @@
+# User unit. Copy to ~/.config/systemd/user/ and replace the two placeholders:
+#   <lmf>   a dedicated LMF checkout or worktree kept on main (not a development checkout:
+#           the service runs whatever code is checked out there)
+#   <vault> this household vault's folder (absolute path)
+# Long-running. Binds 0.0.0.0:7860 on the LAN: read-only, no logins. Anyone on the network can read the SOPs.
+[Unit]
+Description=Household SOP reader (read-only web page for the SOPs)
+
+[Service]
+Type=simple
+WorkingDirectory=<lmf>/features/household
+ExecStart=/usr/bin/python3 -m household serve --vault <vault>
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

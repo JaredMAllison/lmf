@@ -1,4 +1,14 @@
+---
+title: Calendar
+domain: calendar
+updated: 2026-11-26
+---
 # Calendar
+
+## For everyone
+1. To add or change something on the shared calendar, do it on your phone. It shows up in the house notes within about 15 minutes.
+2. If the bulletin shows a "Calendar conflict" warning for an event, tell the seat holder. Two versions of the event exist and someone has to choose.
+3. To get the shared calendar on your phone, follow `HOUSEMATES-CALENDAR.md`.
 
 ## Purpose
 Keep the event notes in `Events/` and the shared calendar telling the same story. The notes are the truth; the calendar is a display layer that housemates can also edit from their phones. Nothing here is ever deleted.
