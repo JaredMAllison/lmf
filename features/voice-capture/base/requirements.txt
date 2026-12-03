@@ -1,4 +1,4 @@
-# Pinned to the versions tested on Gretchen 2026-09-29.
+# Pinned to the versions tested on Gretchen 2026-09-29; av bumped 19.0.0 -> 19.0.2 on 2026-12-03 (19.0.0 yanked: double free decoding custom channel layouts). 78/78 tests pass on 19.0.2.
 faster-whisper==1.2.1
-av==19.0.0
+av==19.0.2
 numpy==2.5.3
