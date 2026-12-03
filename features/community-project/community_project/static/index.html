@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Community Project</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header id="top" class="top">
+  <div class="top-row">
+    <h1 id="title">Loading…</h1>
+    <button id="logBtn" class="ghost" type="button">Log</button>
+  </div>
+  <div class="top-row sub">
+    <span id="countdown" class="countdown"></span>
+    <button id="whoBtn" class="who" type="button"></button>
+  </div>
+  <p id="netState" class="net" role="status" hidden></p>
+</header>
+
+<main id="tiles" class="tiles"></main>
+
+<footer class="foot">
+  <p>Anyone can pick any name. This is an honor system, and every change is logged.</p>
+  <p id="otherProjects"></p>
+</footer>
+
+<div id="picker" class="overlay" hidden>
+  <div class="sheet">
+    <h2>Who are you?</h2>
+    <div id="rosterBtns" class="roster"></div>
+    <form id="otherForm" class="row">
+      <input id="otherName" maxlength="40" placeholder="Someone else: type your name" autocomplete="name">
+      <button type="submit">Go</button>
+    </form>
+  </div>
+</div>
+
+<div id="log" class="overlay" hidden>
+  <div class="sheet wide">
+    <div class="top-row">
+      <h2>Change log</h2>
+      <button id="logClose" class="ghost" type="button">Close</button>
+    </div>
+    <div class="row">
+      <select id="logTile" aria-label="Filter by tile"></select>
+      <select id="logWho" aria-label="Filter by person"></select>
+    </div>
+    <ol id="logList" class="loglist"></ol>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
