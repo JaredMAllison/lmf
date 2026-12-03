@@ -1,0 +1,185 @@
+"""CLI: python -m household <command> --vault <path>. Later tasks add more subcommands."""
+import argparse
+import shutil
+import sys
+from datetime import date
+from pathlib import Path
+
+from household.bills import BillError, already_paid, find_bill, load_bills, mark_paid
+from household.bulletin import BulletinError, record_posted, render_bulletin
+from household.config import Config, ConfigError, load_config
+from household.forecast import expense_forecast
+from household.journal import (JournalError, Posting, Transaction, append_transactions,
+                               format_amount, has_transactions)
+from household.money import MoneyError, parse_amount, parse_balance, validate_text
+from household.reconcile import reconcile
+
+TEMPLATE = Path(__file__).resolve().parent.parent / "template"
+
+
+def cmd_init(args) -> int:
+    target = Path(args.vault)
+    if target.exists() and (not target.is_dir() or any(target.iterdir())):
+        print(f"error: {target} exists and is not an empty directory", file=sys.stderr)
+        return 1
+    shutil.copytree(TEMPLATE, target, dirs_exist_ok=True)
+    print(f"created household vault at {target}")
+    return 0
+
+
+def journal_path(vault) -> Path:
+    return Path(vault) / "Ledger" / "house.journal"
+
+
+def parse_date(text: str) -> date:
+    try:
+        return date.fromisoformat(text)
+    except ValueError as e:
+        raise MoneyError(f"not a valid date (use YYYY-MM-DD): {text!r}") from e
+
+
+def cmd_open(args) -> int:
+    cfg = load_config(args.vault)
+    j = journal_path(args.vault)
+    if has_transactions(j):
+        raise JournalError("journal already has transactions; open can only run once")
+    amount = parse_balance(args.balance)
+    append_transactions(j, [Transaction(parse_date(args.date), "Opening balance", [
+        Posting(cfg.shared_account, amount), Posting("equity:opening")])])
+    print(f"opened with balance {amount}")
+    return 0
+
+
+def cmd_contribute(args) -> int:
+    cfg: Config = load_config(args.vault)
+    if args.member not in cfg.members:
+        raise ConfigError(f"unknown member {args.member!r}; members: {', '.join(cfg.members)}")
+    amount = parse_amount(args.amount)
+    when = parse_date(args.date) if args.date else date.today()
+    append_transactions(journal_path(args.vault), [Transaction(when, f"Contribution from {args.member}", [
+        Posting(cfg.shared_account, amount), Posting(f"equity:members:{args.member}")])])
+    print(f"recorded {amount} from {args.member}")
+    return 0
+
+
+def cmd_pay(args) -> int:
+    cfg: Config = load_config(args.vault)
+    bill = find_bill(load_bills(args.vault), args.bill)
+    if bill.status == "cancelled":
+        raise BillError(f"{bill.path.name} is cancelled")
+    when = parse_date(args.date) if args.date else date.today()
+    if not args.again and already_paid(bill, when):
+        raise BillError(f"{bill.title} is already paid for this cycle "
+                        f"(last_paid {bill.last_paid}); use --again to record another payment")
+    payer = args.payer or bill.paid_from
+    if payer == "shared":
+        source = cfg.shared_account
+    elif payer in cfg.members:
+        source = f"equity:members:{payer}"
+    else:
+        raise ConfigError(f"unknown payer {payer!r}; use shared or one of: {', '.join(cfg.members)}")
+    amount = parse_amount(args.amount) if args.amount else bill.amount
+    description = validate_text(bill.title, "title")
+    append_transactions(journal_path(args.vault), [Transaction(
+        when, description,
+        [Posting(f"expenses:house:{bill.category}", amount), Posting(source)],
+        comment=f"bill:{bill.path.stem}")])
+    try:
+        mark_paid(bill, when, advance=not args.again)
+    except (OSError, ValueError) as e:
+        print(f"error: payment WAS recorded in {journal_path(args.vault)} but updating "
+              f"{bill.path} failed ({e}); edit last_paid/goal_date/status in the note by hand",
+              file=sys.stderr)
+        return 1
+    print(f"paid {bill.title}: {amount} from {payer}")
+    return 0
+
+
+def cmd_reconcile(args) -> int:
+    stated = parse_balance(args.balance)
+    on = parse_date(args.date) if args.date else date.today()
+    r = reconcile(Path(args.vault), stated, on)
+    if r.matched:
+        print(f"matched: ledger and bank agree at {r.computed} on {on}")
+    else:
+        print(f"not matched: bank {r.stated}, ledger {r.computed}; flagged in Ledger/mismatches.md")
+    return 0
+
+
+def cmd_bulletin(args) -> int:
+    on = parse_date(args.date) if args.date else date.today()
+    text = render_bulletin(Path(args.vault), on, args.days)
+    if args.posted:
+        record_posted(Path(args.vault), on)
+    print(text, end="")
+    return 0
+
+
+def cmd_forecast(args) -> int:
+    on = parse_date(args.date) if args.date else date.today()
+    if args.months < 1:
+        raise MoneyError("--months must be at least 1")
+    for label, amount in expense_forecast(Path(args.vault), on, args.months):
+        print(f"{label}: {format_amount(amount)}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="household")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("init", help="create a new household vault from the template")
+    p.add_argument("--vault", default=".", help="vault directory (default: current)")
+    p.set_defaults(func=cmd_init)
+    p = sub.add_parser("open", help="record the opening balance (once)")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--date", required=True, help="YYYY-MM-DD")
+    p.add_argument("--balance", required=True,
+                   help="may be 0 or negative; write a negative as --balance=-$5")
+    p.set_defaults(func=cmd_open)
+    p = sub.add_parser("contribute", help="record money a member put into the shared account")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--member", required=True)
+    p.add_argument("--amount", required=True)
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.set_defaults(func=cmd_contribute)
+    p = sub.add_parser("pay", help="record a bill payment and advance the bill")
+    p.add_argument("bill", help="bill title or file name")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--amount", help="default: the bill's amount")
+    p.add_argument("--from", dest="payer", help="shared or a member (default: the bill's paid_from)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--again", action="store_true",
+                   help="record an extra charge: allowed even if already paid this cycle, "
+                        "and does not advance the due date")
+    p.set_defaults(func=cmd_pay)
+    p = sub.add_parser("reconcile", help="compare the bank's stated balance with the ledger")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--balance", required=True,
+                   help="may be 0 or negative; write a negative as --balance=-$5")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.set_defaults(func=cmd_reconcile)
+    p = sub.add_parser("bulletin", help="print the house bulletin (--posted records it as sent)")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--days", type=int, default=14, help="bill window in days (default 14)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.add_argument("--posted", action="store_true", help="also record today as the last bulletin")
+    p.set_defaults(func=cmd_bulletin)
+    p = sub.add_parser("forecast", help="expense-only forecast from queued bills")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--months", type=int, default=3, help="months ahead (default 3)")
+    p.add_argument("--date", help="YYYY-MM-DD (default: today)")
+    p.set_defaults(func=cmd_forecast)
+    return parser
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (BillError, BulletinError, ConfigError, JournalError, MoneyError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
