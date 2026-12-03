@@ -16,6 +16,7 @@ Full inventory of features, skills, and memory types. Each entry tagged:
 | LMF profile | Structured cognitive self-model; machine-readable frontmatter | [universal] |
 | Vault / knowledge base | Persistent flat-file second mind | [universal] |
 | Private vault | Personal content fully isolated from ambient context | [universal] |
+| Session map | One Markdown file per chat: done, now, open, parked. Read, not reconstructed; survives clears and crashes; swept to the inbox at day close | [universal] |
 
 ## Lifecycle Scripts
 
