@@ -82,8 +82,10 @@ def test_items_and_sweep_end_to_end(tmp_path):
     p = maps / "2026-01-02-01.md"
     p.write_text(p.read_text().replace("## Open\n", "## Open\n- first\n- second\n"))
     rc, out = run(maps, "items")
-    assert out.splitlines() == ["1. [2026-01-02-01] (Open) first", "2. [2026-01-02-01] (Open) second"]
+    lines = out.splitlines()
+    assert lines[:2] == ["1. [2026-01-02-01] (Open) first", "2. [2026-01-02-01] (Open) second"]
+    fp = lines[2].split(": ", 1)[1]
     inbox = tmp_path / "Inbox.md"
-    rc, out = run(maps, "sweep", "--inbox", str(inbox), "--skip", "1")
+    rc, out = run(maps, "sweep", "--inbox", str(inbox), "--skip", "1", "--expect", fp)
     assert rc == 0 and out.strip() == "swept 1 lines, closed 1 maps"
     assert inbox.read_text() == "- 2026-01-02 09:00 — [map 2026-01-02-01] second\n"

@@ -81,16 +81,16 @@ author: <assistant display name>
 ---
 
 ## Done
-- 13:46 Enrolled five members in the SMS gateway (inbox only)
+- 13:46 Picked an approach for the import
 
 ## Now
-- Session map design
+- Writing the import tests
 
 ## Open
-- Member SMS test (waits: evening meeting)
+- Confirm the file format with the vendor (waits: their reply)
 
 ## Parked
-- Test for no-key outbound (waits: nothing)
+- Rename the old folder (waits: nothing)
 ```
 
 **Line grammar:** `- HH:MM <text>` in Done; `- <text>` in Now; `- <text> (waits: <what>)` in Open and Parked. Wikilinks to vault notes are encouraged. Exactly these four `##` headings, in this order. Anything else in the body is ignored by the parser and preserved.

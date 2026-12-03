@@ -12,8 +12,10 @@ Spec: docs/superpowers/specs/2026-12-03-session-map-design.md
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
+import shlex
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -42,14 +44,34 @@ def _split_frontmatter(text: str) -> tuple[list[str] | None, str]:
     return text[4:end].split("\n"), text[end + 4:]
 
 
+def _parse_scalar(raw: str) -> str:
+    raw = raw.strip()
+    if len(raw) >= 2 and raw[0] == raw[-1] == '"':
+        try:
+            return json.loads(raw)  # we write double-quoted values as JSON strings
+        except ValueError:
+            return raw[1:-1]
+    if len(raw) >= 2 and raw[0] == raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")
+    return re.sub(r"\s+#.*$", "", raw)  # drop a trailing "# comment"
+
+
 def _parse_value(raw: str) -> str | list[str]:
     raw = raw.strip()
     if raw.startswith("["):
         inner = raw[1:raw.rfind("]")] if "]" in raw else raw[1:]
-        return [v.strip().strip('"\'') for v in inner.split(",") if v.strip()]
-    if raw[:1] in "\"'" and raw[-1:] == raw[:1] and len(raw) >= 2:
-        return raw[1:-1]
-    return re.sub(r"\s+#.*$", "", raw)  # drop a trailing "# comment"
+        return [_parse_scalar(v) for v in inner.split(",") if v.strip()]
+    return _parse_scalar(raw)
+
+
+def _is_list_item(line: str) -> bool:
+    return line.lstrip().startswith("- ") or line.strip() == "-"
+
+
+def _heading(name: str) -> str | None:
+    """Section for a "## " heading: case-insensitive, trailing colon ignored."""
+    name = name.strip().rstrip(":").strip().lower()
+    return next((s for s in SECTIONS if s.lower() == name), None)
 
 
 def parse_map(text: str) -> SessionMap:
@@ -57,17 +79,28 @@ def parse_map(text: str) -> SessionMap:
     text = text.replace("\r\n", "\n")
     fm, body = _split_frontmatter(text)
     meta: dict[str, str | list[str]] = {}
-    for line in fm or []:
-        key, sep, value = line.partition(":")
-        if sep and key.strip() and not key.startswith((" ", "#")):
+    lines = fm or []
+    i = 0
+    while i < len(lines):
+        key, sep, value = lines[i].partition(":")
+        i += 1
+        if not (sep and key.strip() and not key.startswith((" ", "#", "-"))):
+            continue
+        if value.strip():
             meta[key.strip()] = _parse_value(value)
+            continue
+        # empty value: a block list (Obsidian writes lists one item per line)
+        items = []
+        while i < len(lines) and _is_list_item(lines[i]):
+            items.append(_parse_scalar(lines[i].lstrip()[1:]))
+            i += 1
+        meta[key.strip()] = items if items else ""
 
     sections: dict[str, list[str]] = {s: [] for s in SECTIONS}
     current: str | None = None
     for line in body.split("\n"):
         if line.startswith("## "):
-            name = line[3:].strip()
-            current = name if name in sections else None  # unknown heading ends the section
+            current = _heading(line[3:])  # unknown heading ends the section
             continue
         if current is None or not line.strip():
             continue
@@ -75,10 +108,28 @@ def parse_map(text: str) -> SessionMap:
     return SessionMap(meta=meta, sections=sections)
 
 
+_YAML_WORDS = {"yes", "no", "y", "n", "true", "false", "on", "off", "null", "~"}
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _render_scalar(v: str) -> str:
+    """Plain if YAML would read it back unchanged, else a JSON string (which is
+    also a valid YAML double-quoted string, with escaping done right)."""
+    v = str(v)
+    plain_unsafe = (
+        v == "" or v != v.strip() or _CONTROL.search(v)
+        or re.search(r"[:#\[\]{},\"'\\]", v)
+        or v[0] in "-?*&!|>%@`"
+        or v.lower() in _YAML_WORDS
+        or re.fullmatch(r"[-+]?[\d._]+([eE][-+]?\d+)?", v)
+    )
+    return json.dumps(v) if plain_unsafe else v
+
+
 def _render_value(value: str | list[str]) -> str:
     if isinstance(value, list):
-        return "[" + ", ".join(value) + "]"
-    return f'"{value}"' if re.search(r"[:#\[\]]", value) else value
+        return "[" + ", ".join(_render_scalar(x) for x in value) + "]"
+    return _render_scalar(value)
 
 
 def new_map_text(map_id: str, started: str, assistant: str, session_id: str | None) -> str:
@@ -109,8 +160,11 @@ def set_meta(text: str, key: str, value: str | list[str]) -> str:
     if fm is None:
         return f"---\n{line}\n---\n" + text
     for i, existing in enumerate(fm):
-        if existing.partition(":")[0].strip() == key and not existing.startswith(" "):
-            fm[i] = line
+        if existing.partition(":")[0].strip() == key and not existing.startswith((" ", "-")):
+            j = i + 1
+            while j < len(fm) and _is_list_item(fm[j]):
+                j += 1
+            fm[i:j] = [line]
             break
     else:
         fm.append(line)
@@ -137,14 +191,17 @@ def _map_files(directory: Path) -> list[Path]:
     """Only files named like a map id count; anything else in the folder is ignored."""
     if not directory.is_dir():
         return []
-    return sorted(p for p in directory.glob("*.md") if MAP_ID_RE.fullmatch(p.stem))
+    return sorted(p for p in directory.glob("*.md") if MAP_ID_RE.fullmatch(p.stem) and p.is_file())
 
 
 def list_open(directory: Path) -> list[tuple[Path, SessionMap]]:
     """Open maps, newest map id first. A missing status reads as open."""
     out = []
     for p in reversed(_map_files(directory)):
-        m = parse_map(p.read_text(encoding="utf-8"))
+        try:  # one unreadable file must not hide the others
+            m = parse_map(p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
         if m.meta.get("status", "open") != "closed":
             out.append((p, m))
     return out
@@ -155,6 +212,8 @@ def create_next(directory: Path, now: datetime, assistant: str, session_id: str 
     starting at the same moment can never take the same number."""
     if session_id is not None and not valid_session_id(session_id):
         raise ValueError(f"invalid session id: {session_id!r}")
+    if _CONTROL.search(assistant):
+        raise ValueError("assistant name must not contain line breaks or control characters")
     directory.mkdir(parents=True, exist_ok=True)
     day = now.strftime("%Y-%m-%d")
     for n in range(1, 100):
@@ -169,9 +228,15 @@ def create_next(directory: Path, now: datetime, assistant: str, session_id: str 
     raise RuntimeError(f"no free map number left for {day}")
 
 
+def _sessions(m: SessionMap) -> list[str]:
+    """Always a list: a hand-edited "sessions: s-1" must not substring-match "s-12"."""
+    v = m.meta.get("sessions") or []
+    return v if isinstance(v, list) else [v]
+
+
 def find_by_session(directory: Path, session_id: str) -> Path | None:
     for p, m in list_open(directory):
-        if session_id in (m.meta.get("sessions") or []):
+        if session_id in _sessions(m):
             return p
     return None
 
@@ -186,9 +251,7 @@ def _edit_meta(path: Path, changes: dict[str, str | list[str]]) -> None:
 def bind_session(path: Path, session_id: str, now: datetime) -> None:
     if not valid_session_id(session_id):
         raise ValueError(f"invalid session id: {session_id!r}")
-    sessions = parse_map(path.read_text(encoding="utf-8")).meta.get("sessions") or []
-    if not isinstance(sessions, list):
-        sessions = [sessions]
+    sessions = _sessions(parse_map(path.read_text(encoding="utf-8")))
     if session_id not in sessions:
         sessions = sessions + [session_id]
     _edit_meta(path, {"sessions": sessions, "updated": now.strftime(TIME_FMT)})
@@ -214,15 +277,29 @@ class Item:
     text: str
 
 
+class StaleItems(Exception):
+    """The open lines changed between listing them and sweeping them."""
+
+
+def _items_from(maps: list[tuple[Path, SessionMap]]) -> list[Item]:
+    items = []
+    for p, m in reversed(maps):  # oldest map first
+        for section in ("Open", "Parked"):
+            items += [Item(p.stem, section, t) for t in m.sections.get(section, [])]
+    return items
+
+
 def open_items(directory: Path) -> list[Item]:
     """Open and Parked lines across all open maps: oldest map first, Open before
     Parked, file order within each. The operator sees this list numbered from 1."""
-    items = []
-    for _, m in reversed(list_open(directory)):
-        map_id = str(m.meta.get("map", "?"))
-        for section in ("Open", "Parked"):
-            items += [Item(map_id, section, t) for t in m.sections.get(section, [])]
-    return items
+    return _items_from(list_open(directory))
+
+
+def items_fingerprint(items: list[Item]) -> str:
+    """Short hash of the listed items, so a sweep can refuse if they changed
+    since the operator chose which numbers to skip."""
+    joined = "\n".join(f"{i.map_id}\t{i.section}\t{i.text}" for i in items)
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
 
 
 def inbox_line(item: Item, now: datetime) -> str:
@@ -230,18 +307,26 @@ def inbox_line(item: Item, now: datetime) -> str:
     return f"- {now.strftime(TIME_FMT)} — [map {item.map_id}] {text}\n"
 
 
-def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int]) -> int:
-    """Append every item not in skip (1-based) to the inbox, then close every open
-    map. The inbox is appended to, never rewritten. Lines are written before maps
-    close, so a crash in between can duplicate a line but never lose one."""
-    lines = [inbox_line(it, now) for n, it in enumerate(open_items(directory), 1) if n not in skip]
+def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int],
+          expect: str | None = None) -> int:
+    """Append every item not in skip (1-based) to the inbox, then close the maps
+    those items came from. Reads the maps once, so a map started mid-sweep is
+    left open, not closed unswept. With expect, refuses (StaleItems) if the items
+    no longer match what the operator was shown. The inbox is appended to, never
+    rewritten; lines are written before maps close, so a crash can duplicate a
+    line but never lose one."""
+    maps = list_open(directory)
+    items = _items_from(maps)
+    if expect is not None and items_fingerprint(items) != expect:
+        raise StaleItems("the open lines changed since they were listed")
+    lines = [inbox_line(it, now) for n, it in enumerate(items, 1) if n not in skip]
     if lines:
         existing = inbox.read_text(encoding="utf-8") if inbox.exists() else ""
         with open(inbox, "a", encoding="utf-8") as f:
             if existing and not existing.endswith("\n"):
                 f.write("\n")
             f.writelines(lines)
-    for p, _ in list_open(directory):
+    for p, _ in maps:
         close_map(p, now)
     return len(lines)
 
@@ -261,10 +346,20 @@ def _hook_session_id(stdin_text: str) -> str | None:
     return sid if isinstance(sid, str) and valid_session_id(sid) else None
 
 
-def start_context(directory: Path, session_id: str | None) -> str:
-    """What the start hook tells the assistant. Exact copy is pinned by the plan."""
+def run_prefix(directory: Path, lmf: str) -> str:
+    """A command the assistant can paste and run: the script from the framework's
+    main, in a fresh private temp dir, under python3 -I (isolated mode keeps a
+    planted module next to the script from shadowing the standard library)."""
+    return (f'f=$(mktemp -d)/{PROG} && git -C {shlex.quote(lmf)} show '
+            f'main:features/session_map/{PROG} > "$f" && python3 -I "$f" '
+            f'--dir {shlex.quote(str(directory))}')
+
+
+def start_context(directory: Path, session_id: str | None, lmf: str) -> str:
+    """What the start hook tells the assistant."""
     sid = f" --session-id {session_id}" if session_id else ""
-    new_cmd = f'{PROG} --dir {directory} new --assistant "<name>"{sid}'
+    run = run_prefix(directory, lmf)
+    new_cmd = f'{run} new --assistant "<name>"{sid}'
     if session_id:
         bound = find_by_session(directory, session_id)
         if bound is not None:
@@ -275,7 +370,7 @@ def start_context(directory: Path, session_id: str | None) -> str:
         return f"Session map: none open. Start one silently at the first substantive exchange: {new_cmd}"
     lines = ["Session map: open maps exist. Ask the operator once: continue one, or start new?"]
     lines += [summary_line(m) for _, m in maps]
-    lines.append(f"Bind with: {PROG} --dir {directory} bind <MAP_ID>{sid}")
+    lines.append(f"Bind with: {run} bind <MAP_ID>{sid}")
     lines.append(f"New with: {new_cmd}")
     return "\n".join(lines)
 
@@ -283,6 +378,8 @@ def start_context(directory: Path, session_id: str | None) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog=PROG, description="Session map: one Markdown map per chat.")
     ap.add_argument("--dir", required=True, type=Path, help="the instance's maps directory")
+    ap.add_argument("--lmf", default=str(Path.home() / "git" / "lmf"),
+                    help="framework checkout, used in the commands start prints")
     ap.add_argument("--now", help='override the clock, "YYYY-MM-DD HH:MM" (tests)')
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("start", help="start-hook context; reads optional hook JSON on stdin")
@@ -296,13 +393,14 @@ def main(argv: list[str] | None = None) -> int:
     p_sweep = sub.add_parser("sweep", help="send open lines to the inbox and close all open maps")
     p_sweep.add_argument("--inbox", required=True, type=Path)
     p_sweep.add_argument("--skip", default="", help="comma-separated item numbers to leave out")
+    p_sweep.add_argument("--expect", required=True, help="the fingerprint printed by items")
     args = ap.parse_args(argv)
     now = datetime.strptime(args.now, TIME_FMT) if args.now else datetime.now()
 
     if args.cmd == "start":
         # Never block a session: any failure becomes a one-line notice and exit 0.
         try:
-            print(start_context(args.dir, _hook_session_id(sys.stdin.read())))
+            print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf))
         except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
             print(f"Session map: unavailable ({e})")
         return 0
@@ -324,8 +422,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "items":
-        for n, it in enumerate(open_items(args.dir), 1):
+        items = open_items(args.dir)
+        for n, it in enumerate(items, 1):
             print(f"{n}. [{it.map_id}] ({it.section}) {it.text}")
+        print(f"fingerprint: {items_fingerprint(items)}")
         return 0
 
     if args.cmd == "sweep":
@@ -335,7 +435,12 @@ def main(argv: list[str] | None = None) -> int:
             print("sweep: --skip takes numbers like 1,3", file=sys.stderr)
             return 2
         closing = len(list_open(args.dir))
-        written = sweep(args.dir, args.inbox, now, skip)
+        try:
+            written = sweep(args.dir, args.inbox, now, skip, expect=args.expect)
+        except StaleItems:
+            print("sweep: the open lines changed since they were listed; run items again",
+                  file=sys.stderr)
+            return 2
         print(f"swept {written} lines, closed {closing} maps")
         return 0
     return 2
