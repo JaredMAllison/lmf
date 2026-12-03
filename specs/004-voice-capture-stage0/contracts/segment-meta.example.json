@@ -1,0 +1,1 @@
+{"schema": 1, "id": "20260929T140000Z-0a1b2c3d", "start_ms": 1790690400000, "end_ms": 1790690700000, "mic": "throat", "declared": false, "mode": "passive", "codec": "opus", "sample_rate": 16000, "bitrate": 24000, "media_playing": [[0, 5000], [120000, 180000]], "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
