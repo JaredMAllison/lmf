@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Launcher for the vault-schema LMF feature. Works from any directory.
+LMF_ROOT="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PYTHONPATH="$LMF_ROOT${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m features.vault_schema.cli "$@"

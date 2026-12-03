@@ -1,0 +1,4 @@
+---
+type: thinking
+created: 2026-01-03
+---
