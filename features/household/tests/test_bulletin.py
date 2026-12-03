@@ -237,3 +237,290 @@ def test_old_date_only_log_line_still_parses(vault):
     out = render_bulletin(vault, TODAY)
     # Date-only line: idx unknown, so the old date filter applies.
     assert "Water" in out and "Electric" not in out and "Old late" not in out
+
+
+# ---- events section (Plan 2, Task 5) ----
+from datetime import datetime  # noqa: E402
+
+from household.events import Event, write_event  # noqa: E402
+
+
+def _tz(vault):
+    p = vault / "household.yaml"
+    p.write_text(p.read_text() + "timezone: America/Los_Angeles\n")
+
+
+def _event(vault, title="Block party", start=datetime(2026, 11, 20, 19, 0), **kw):
+    base = dict(path=None, uid=f"{title}@household", title=title, start=start, end=None,
+                all_day=not isinstance(start, datetime), location="", description="",
+                rrule="", status="confirmed", sync_conflict=False)
+    base.update(kw)
+    return write_event(vault, Event(**base))
+
+
+@requires_hledger
+def test_bulletin_lists_events_in_window(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Block party", location="Front yard")
+    _event(vault, "Trash day", start=date(2026, 11, 13))
+    _event(vault, "Far away", start=date(2026, 12, 30))
+    _event(vault, "Past", start=date(2026, 11, 11))
+    out = render_bulletin(vault, TODAY)
+    assert "Events in the next 14 days:" in out
+    assert "Nov 20 7:00 pm · Block party · Front yard" in out
+    assert "Nov 13 · Trash day" in out
+    assert "Far away" not in out and "Past" not in out
+    assert out.index("Trash day") < out.index("Block party")
+    assert out.index("Events in the next") > out.index("Bills in the next")
+
+
+@requires_hledger
+def test_bulletin_no_events(vault):
+    _seed(vault)
+    _tz(vault)
+    assert "Events in the next 14 days:\nNo events." in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_excludes_cancelled(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Called off", status="cancelled")
+    assert "Called off" not in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_expands_weekly_rrule(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Standup", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=WEEKLY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Standup") == 3  # Nov 12, 19, 26 all fall in [today, today+14]
+    assert "Nov 19 9:00 am · Standup" in out
+
+
+@requires_hledger
+def test_bulletin_flags_conflict(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Block party", sync_conflict=True)
+    assert "⚠️ Calendar conflict on Block party (seat to resolve)" in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_running_multiday_listed_once(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Retreat", start=date(2026, 11, 10), end=date(2026, 11, 14))
+    out = render_bulletin(vault, TODAY)
+    assert out.count("Retreat") == 1
+    assert "Nov 10 · Retreat · through Nov 13" in out
+
+
+@requires_hledger
+def test_bulletin_unreadable_event_does_not_break(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Fine", start=date(2026, 11, 13))
+    (vault / "Events" / "broken.md").write_text("no frontmatter here")
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 13 · Fine" in out
+    assert "⚠️ Unreadable event note: broken.md" in out
+
+
+@requires_hledger
+def test_bulletin_bad_rrule_lists_base_and_warns(vault, monkeypatch):
+    # load-time validation already rejects most bad rules; this covers a rule that parses
+    # at load but fails when expanded
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Odd", start=date(2026, 11, 13), rrule="FREQ=WEEKLY")
+
+    def boom(*a, **k):
+        raise ValueError("nope")
+    monkeypatch.setattr("household.bulletin.parse_rrule", boom)
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 13 · Odd" in out
+    assert "⚠️ Could not read the repeat rule on Odd" in out
+
+
+@requires_hledger
+def test_bulletin_without_timezone_unchanged(vault):
+    _seed(vault)
+    _event(vault, "Block party")
+    out = render_bulletin(vault, TODAY)
+    assert "Events in the next" not in out and "Block party" not in out
+
+
+@requires_hledger
+def test_bulletin_expands_until_utc_rule(vault):
+    _seed(vault)
+    _tz(vault)
+    # 07:59:59Z Nov 20 is 23:59:59 PST Nov 19, so the Nov 19 7 pm occurrence is the last
+    _event(vault, "Weekly", start=datetime(2026, 11, 12, 19, 0),
+           rrule="FREQ=WEEKLY;UNTIL=20261120T075959Z")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Weekly") == 2
+    assert "⚠️" not in out
+
+
+@requires_hledger
+def test_bulletin_caps_pathological_rrule_with_flag(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Spam", start=datetime(2026, 11, 12, 9, 0), rrule="FREQ=SECONDLY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Spam") == 16
+    assert "⚠️ Showing the first 16 of Spam" in out
+
+
+@requires_hledger
+def test_bulletin_daily_rule_fits_cap_without_flag(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Daily", start=date(2026, 11, 12), rrule="FREQ=DAILY")
+    out = render_bulletin(vault, TODAY)
+    assert out.count("· Daily") == 15 and "Showing the first" not in out
+
+
+@requires_hledger
+def test_bulletin_weekly_stays_7pm_across_dst(vault):
+    _seed(vault)
+    _tz(vault)
+    # DST ended Nov 1 2026; wall-clock time must not shift
+    _event(vault, "Dinner", start=datetime(2026, 10, 25, 19, 0), rrule="FREQ=WEEKLY")
+    out = render_bulletin(vault, TODAY)
+    assert "Nov 15 7:00 pm · Dinner" in out and "Nov 22 7:00 pm · Dinner" in out
+
+
+@requires_hledger
+def test_bulletin_window_includes_today_plus_days(vault):
+    _seed(vault)
+    _tz(vault)
+    _event(vault, "Edge", start=datetime(2026, 11, 26, 23, 30))
+    _event(vault, "Beyond", start=datetime(2026, 11, 27, 0, 0))
+    out = render_bulletin(vault, TODAY)
+    assert "Edge" in out and "Beyond" not in out
+
+
+# ---- last calendar-sync refusal (Plan 2, Task 6) ----
+import json  # noqa: E402
+
+
+def _log(vault, *records):
+    (vault / "Logs").mkdir(exist_ok=True)
+    with open(vault / "Logs" / "household.log", "a", encoding="utf-8") as f:
+        for command, status, message, ts in records:
+            f.write(json.dumps({"ts": ts, "command": command, "status": status,
+                                "message": message, "outcome": {}}) + "\n")
+
+
+@requires_hledger
+def test_bulletin_shows_last_refused_calendar_sync(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "refused", "5 of 8 known events vanished\nsecond line",
+                 "2026-11-12T09:15:02-08:00"))
+    out = render_bulletin(vault, TODAY)
+    assert "⚠️ Last calendar sync was refused at 2026-11-12 09:15: 5 of 8 known events vanished" in out
+    assert "second line" not in out
+
+
+@requires_hledger
+def test_bulletin_clears_refusal_after_good_sync(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "refused", "boom", "2026-11-12T09:15:02-08:00"),
+         ("calendar sync", "ok", "", "2026-11-12T09:30:02-08:00"))
+    assert "Last calendar sync" not in render_bulletin(vault, TODAY)
+
+
+@requires_hledger
+def test_bulletin_refusal_line_survives_a_damaged_log(vault):
+    _seed(vault)
+    _tz(vault)
+    _log(vault, ("calendar sync", "error", "network down", "2026-11-12T09:15:02-08:00"))
+    with open(vault / "Logs" / "household.log", "a") as f:
+        f.write("not json\n")
+    assert "⚠️ Last calendar sync failed at 2026-11-12 09:15: network down" in render_bulletin(vault, TODAY)
+
+
+def _rec(vault, **rec):
+    (vault / "Logs").mkdir(exist_ok=True)
+    rec.setdefault("command", "calendar sync")
+    rec.setdefault("outcome", {})
+    rec.setdefault("message", "")
+    with open(vault / "Logs" / "household.log", "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+NOW = datetime.fromisoformat("2026-11-12T10:00:00-08:00")
+
+
+@requires_hledger
+def test_no_network_success_keeps_network_failure_flag(vault):
+    """T6a: a --no-network run never reached the calendar, so it cannot clear the warning."""
+    _seed(vault)
+    _tz(vault)
+    _rec(vault, status="error", message="network down", ts="2026-11-12T09:15:02-08:00",
+         args={"no_network": False})
+    _rec(vault, status="ok", ts="2026-11-12T09:20:02-08:00", args={"no_network": True})
+    assert "⚠️ Last calendar sync failed at 2026-11-12 09:15: network down" in \
+        render_bulletin(vault, TODAY, now=NOW)
+
+
+@requires_hledger
+def test_sync_problem_shows_phase_exit_code_and_error_line(vault):
+    """The first line of a vdirsyncer failure is 'Syncing household', which says nothing;
+    show the step, the exit code and the last informative error line instead."""
+    _seed(vault)
+    _tz(vault)
+    msg = ("vdirsyncer sync failed: Syncing household\nCopying (updating) item x to remote\n"
+           "error: Unknown error occurred for household: 401 Unauthorized\n"
+           "error: Use `-vdebug` to see the full traceback.\nerror: 1 out of 1 tasks failed.")
+    _rec(vault, status="error", message=msg, ts="2026-11-12T09:15:02-08:00",
+         args={"no_network": False}, outcome={"phase": "push", "vdirsyncer_exit_code": 1})
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert ("⚠️ Last calendar sync failed at 2026-11-12 09:15 (push, vdirsyncer exit 1): "
+            "error: Unknown error occurred for household: 401 Unauthorized") in out
+
+
+def _calendar_configured(vault):
+    p = vault / "household.yaml"
+    p.write_text(p.read_text() + "timezone: America/Los_Angeles\n"
+                 "vdirsyncer_config: vdirsyncer.conf\n")
+
+
+@requires_hledger
+def test_stale_calendar_sync_is_flagged(vault):
+    """A stopped timer is silent; the bulletin is where someone will notice."""
+    _seed(vault)
+    _calendar_configured(vault)
+    _rec(vault, status="ok", ts="2026-11-12T07:30:00-08:00", args={"no_network": False})
+    _rec(vault, status="ok", ts="2026-11-12T09:50:00-08:00", args={"no_network": True})
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert "⚠️ Calendar last synced 2026-11-12 07:30 (timer may be stopped)" in out
+
+
+@requires_hledger
+def test_recent_calendar_sync_not_flagged_stale(vault):
+    _seed(vault)
+    _calendar_configured(vault)
+    _rec(vault, status="ok", ts="2026-11-12T08:30:00-08:00", args={"no_network": False})
+    assert "Calendar last synced" not in render_bulletin(vault, TODAY, now=NOW)
+
+
+@requires_hledger
+def test_never_synced_calendar_is_flagged(vault):
+    _seed(vault)
+    _calendar_configured(vault)
+    out = render_bulletin(vault, TODAY, now=NOW)
+    assert "⚠️ Calendar has never synced (timer may be stopped)" in out
+
+
+@requires_hledger
+def test_no_stale_flag_without_calendar_config(vault):
+    _seed(vault)
+    _tz(vault)
+    assert "synced" not in render_bulletin(vault, TODAY, now=NOW)

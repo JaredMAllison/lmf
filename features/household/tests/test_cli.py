@@ -181,3 +181,103 @@ def test_journal_io_is_utf8_under_ascii_locale(vault):
     assert r.returncode == 0, r.stderr
     assert "Unicode" not in r.stderr + r.stdout
     assert "; Café\n" in j.read_text(encoding="utf-8")
+
+
+def test_calendar_sop_exists_and_forbids_force_delete():
+    sop = (FEATURE_ROOT / "template" / "SOPs" / "calendar.md").read_text()
+    assert "--force-delete" in sop
+    for line in sop.splitlines():
+        if "--force-delete" in line:
+            assert "never" in line.lower(), f"--force-delete must only appear as a warning: {line!r}"
+
+
+def test_calendar_sop_states_restore_rule_without_overclaiming():
+    """M1: the SOP must not promise every old copy is caught (only what SEQUENCE or
+    LAST-MODIFIED reveals is), and must say what to do with no commit to restore from."""
+    sop = (FEATURE_ROOT / "template" / "SOPs" / "calendar.md").read_text()
+    assert "is never taken over the note" not in sop
+    assert "restore only from a commit made after the last sync" in sop
+    assert "No commit to restore from: stop the timer and ask the maintainer." in sop
+
+
+BLOCK_CALENDAR_LIBS = (
+    "import sys\n"
+    "sys.modules['icalendar'] = None\n"      # None in sys.modules makes `import` fail
+    "sys.modules['dateutil'] = None\n"
+    "sys.path.insert(0, sys.argv.pop(1))\n"
+    "from household.__main__ import main\n"
+    "sys.exit(main(sys.argv[1:]))\n")
+
+
+def run_without_calendar_libs(*argv):
+    return subprocess.run([sys.executable, "-c", BLOCK_CALENDAR_LIBS, str(FEATURE_ROOT), *argv],
+                          capture_output=True, text=True, timeout=60)
+
+
+@requires_hledger
+def test_money_commands_work_without_calendar_libraries(vault):
+    """I3: Plan 1 (money) must not need python3-icalendar or dateutil. A vault without a
+    timezone never touches calendar code."""
+    v = str(vault)
+    r = run_without_calendar_libs("contribute", "--member", "alice", "--amount", "10",
+                                  "--vault", v)
+    assert r.returncode == 0, r.stderr
+    r = run_without_calendar_libs("bulletin", "--vault", v)
+    assert r.returncode == 0, r.stderr
+    assert "House bulletin" in r.stdout
+    # control: the block is real, the calendar side does need the libraries
+    r = run_without_calendar_libs("event", "add", "--title", "X", "--start", "2031-06-01",
+                                  "--vault", v)
+    assert r.returncode != 0 and ("icalendar" in r.stderr or "dateutil" in r.stderr)
+
+
+def test_calendar_commands_without_libraries_refuse_in_one_line(vault):
+    """M4: `calendar sync` / `calendar resolve` without python3-icalendar or dateutil print
+    one line naming the missing packages, exit 1 and log a refusal. No traceback."""
+    import json
+    v = str(vault)
+    for argv in (["calendar", "sync"], ["calendar", "resolve", "X", "--keep", "note"]):
+        r = run_without_calendar_libs(*argv, "--vault", v)
+        assert r.returncode == 1, r.stderr
+        assert "Traceback" not in r.stderr
+        assert len(r.stderr.strip().splitlines()) == 1, r.stderr
+        assert "python3-icalendar" in r.stderr and "python3-dateutil" in r.stderr
+        rec = json.loads((vault / "Logs" / "household.log").read_text().splitlines()[-1])
+        assert rec["status"] == "refused" and rec["exit_code"] == 1
+
+
+def test_template_gitignore_keeps_machine_state_out_of_git(tmp_path):
+    """I4: the sync state and pulled-deletions marker are machine-local bookkeeping."""
+    lines = (FEATURE_ROOT / "template" / ".gitignore").read_text().splitlines()
+    for name in ("Events/.sync-state.json", "Events/.pulled-deletions.json",
+                 "Events/.sync.lock"):
+        assert name in lines
+    from household.__main__ import main
+    assert main(["init", "--vault", str(tmp_path / "v")]) == 0
+    assert (tmp_path / "v" / ".gitignore").is_file()
+
+
+MOOT_SECTIONS = ["Members Present", "Minutes", "Resolutions", "Reminders",
+                 "Plenary", "Outputs & Next Steps"]
+
+
+def test_moot_template_has_house_sections_in_order():
+    text = (FEATURE_ROOT / "template" / "Moot" / "_moot-template.md").read_text()
+    heads = [l[3:].strip() for l in text.splitlines() if l.startswith("## ")]
+    assert heads == MOOT_SECTIONS
+    front = text.split("---")[1]
+    for key in ["title:", "type:", "date:", "source:", "tags:"]:
+        assert key in front, key
+    assert "verbatim" in text.lower()
+
+
+def test_moot_template_name_marks_it_as_a_template():
+    names = [p.name for p in (FEATURE_ROOT / "template" / "Moot").glob("*.md")]
+    assert names == ["_moot-template.md"]
+
+
+def test_init_handles_path_with_space(tmp_path):
+    target = tmp_path / "Pax Keep"
+    r = run_cli("init", "--vault", str(target))
+    assert r.returncode == 0, r.stderr
+    assert (target / "Moot" / "_moot-template.md").exists()
