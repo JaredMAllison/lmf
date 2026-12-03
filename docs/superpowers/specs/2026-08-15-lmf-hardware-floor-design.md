@@ -143,7 +143,7 @@ Known gap: `~/Documents/vault/` images and emails are outside git by design (ADR
 
 **Decision: full clone; the Deck is treated as a sensitive device.**
 
-The clone carries health logs, BP series, dental pain records, `medical-advocacy-tori`, financial tasks, and `People/` notes about members of the household.
+The clone carries health logs, BP series, dental pain records, a second operator's advocacy notes, financial tasks, and `People/` notes about members of the household.
 
 The consequence is precise and worth stating exactly:
 
