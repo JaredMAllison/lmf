@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 
 SECTIONS: tuple[str, ...] = ("Done", "Now", "Open", "Parked")
 
@@ -110,3 +112,91 @@ def set_meta(text: str, key: str, value: str | list[str]) -> str:
     else:
         fm.append(line)
     return "---\n" + "\n".join(fm) + "\n---" + body
+
+
+# --- Store: the maps directory -------------------------------------------------
+
+MAP_ID_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-\d{2}$")
+SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+TIME_FMT = "%Y-%m-%d %H:%M"
+
+
+def valid_map_id(s: str) -> bool:
+    return bool(MAP_ID_RE.fullmatch(s or ""))
+
+
+def valid_session_id(s: str) -> bool:
+    # fullmatch, so a trailing newline can't slip past "$"
+    return bool(SESSION_ID_RE.fullmatch(s or ""))
+
+
+def _map_files(directory: Path) -> list[Path]:
+    """Only files named like a map id count; anything else in the folder is ignored."""
+    if not directory.is_dir():
+        return []
+    return sorted(p for p in directory.glob("*.md") if MAP_ID_RE.fullmatch(p.stem))
+
+
+def list_open(directory: Path) -> list[tuple[Path, SessionMap]]:
+    """Open maps, newest map id first. A missing status reads as open."""
+    out = []
+    for p in reversed(_map_files(directory)):
+        m = parse_map(p.read_text(encoding="utf-8"))
+        if m.meta.get("status", "open") != "closed":
+            out.append((p, m))
+    return out
+
+
+def create_next(directory: Path, now: datetime, assistant: str, session_id: str | None) -> Path:
+    """Create the next free map for today. Exclusive create ("x") means two chats
+    starting at the same moment can never take the same number."""
+    if session_id is not None and not valid_session_id(session_id):
+        raise ValueError(f"invalid session id: {session_id!r}")
+    directory.mkdir(parents=True, exist_ok=True)
+    day = now.strftime("%Y-%m-%d")
+    for n in range(1, 100):
+        map_id = f"{day}-{n:02d}"
+        path = directory / f"{map_id}.md"
+        try:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write(new_map_text(map_id, now.strftime(TIME_FMT), assistant, session_id))
+            return path
+        except FileExistsError:
+            continue
+    raise RuntimeError(f"no free map number left for {day}")
+
+
+def find_by_session(directory: Path, session_id: str) -> Path | None:
+    for p, m in list_open(directory):
+        if session_id in (m.meta.get("sessions") or []):
+            return p
+    return None
+
+
+def _edit_meta(path: Path, changes: dict[str, str | list[str]]) -> None:
+    text = path.read_text(encoding="utf-8")
+    for k, v in changes.items():
+        text = set_meta(text, k, v)
+    path.write_text(text, encoding="utf-8")
+
+
+def bind_session(path: Path, session_id: str, now: datetime) -> None:
+    if not valid_session_id(session_id):
+        raise ValueError(f"invalid session id: {session_id!r}")
+    sessions = parse_map(path.read_text(encoding="utf-8")).meta.get("sessions") or []
+    if not isinstance(sessions, list):
+        sessions = [sessions]
+    if session_id not in sessions:
+        sessions = sessions + [session_id]
+    _edit_meta(path, {"sessions": sessions, "updated": now.strftime(TIME_FMT)})
+
+
+def close_map(path: Path, now: datetime) -> None:
+    _edit_meta(path, {"status": "closed", "updated": now.strftime(TIME_FMT)})
+
+
+def summary_line(m: SessionMap) -> str:
+    now_items = m.sections.get("Now") or []
+    return (f"`{m.meta.get('map', '?')}` · now: {now_items[0] if now_items else '(none)'}"
+            f" · {len(m.sections.get('Open', []))} open, {len(m.sections.get('Parked', []))} parked"
+            f" · updated {m.meta.get('updated', '?')}")
