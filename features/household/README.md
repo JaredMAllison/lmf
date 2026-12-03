@@ -30,6 +30,7 @@ Every command takes `--vault <path>` (default: current directory). Dates are `YY
 | `event add --title T --start S [--end E] [--location L] [--description D] [--rrule R]` | create an event note (`S` is `YYYY-MM-DD` for all day, or `YYYY-MM-DD HH:MM`) |
 | `calendar sync [--no-network] [--force]` | pull from the calendar via vdirsyncer, merge with the notes, push back |
 | `calendar resolve EVENT --keep note\|calendar` | settle an event that changed on both sides |
+| `serve [--host H] [--port P]` | read-only SOP web page (default `0.0.0.0:7860`); keeps running |
 
 Behaviours worth knowing:
 
@@ -57,6 +58,10 @@ Event notes in `Events/` are the source of truth; vdirsyncer mirrors `Events/.ic
 - **Limits:** changing the time of a repeating event from the note side does not move one-off changes made on phones; the bulletin follows the note, so a phone's skipped dates (EXDATE) can still be listed; an all-day `end` is exclusive.
 - The bulletin adds `⚠️ Last calendar sync was refused at <time>: <reason>` (or `failed at <time> (<step>, vdirsyncer exit <code>): <error>`) from the run log until a later networked sync succeeds (`--no-network` runs neither show nor clear it), and `⚠️ Calendar last synced <time> (timer may be stopped)` when no networked sync has succeeded for 2 hours.
 - The money commands do not need `python3-icalendar` or `dateutil`; only the event and calendar commands (and the bulletin on a vault with a `timezone`) import them.
+
+## SOPs and the reader
+
+Each SOP in `template/SOPs/` is a markdown file with frontmatter `title`, `domain` (free text; a missing one is listed under Other), `updated`, and optional `status` (`retired` hides it by default). The body opens with `## For everyone` (2 to 4 plain steps a housemate can follow), then Purpose, Trigger, Steps, Files touched and Command for the seat holder. `serve` shows them grouped by domain with search, read-only and with no logins; an SOP's address is its file name, so files are never renamed. `SOPs/updating-sops.md` is the procedure for changing them; `template/SETUP.md` ("SOP reader") covers running it and the systemd unit (`systemd/household-sop-reader.service`).
 
 ## Adding a member or a category
 

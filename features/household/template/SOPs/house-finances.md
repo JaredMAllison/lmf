@@ -1,4 +1,14 @@
+---
+title: House finances
+domain: finances
+updated: 2026-11-26
+---
 # House finances
+
+## For everyone
+1. To tell the house you paid a bill or put money in, say so to the seat holder (in person, in the chat, or as a Moot item). Include what it was for, how much, and the date.
+2. To see what is coming up and what has been paid, read the house bulletin.
+3. If a number looks wrong, tell the seat holder. You never need to fix the records yourself.
 
 ## Purpose
 Keep one true record of what the household's shared money did: what came in, which bills were paid, and whether the bank agrees with the ledger.

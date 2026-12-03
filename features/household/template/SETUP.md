@@ -100,6 +100,36 @@ Only the `[storage remote]` block of `vdirsyncer.conf` changes; use the commente
 
 Give each housemate `HOUSEMATES-CALENDAR.md` and the share invitation (or secret link). Treat the secret link like a password.
 
+## SOP reader (optional)
+
+A read-only web page where housemates search and read the SOPs in `SOPs/`. Edits to the files show on the next page refresh. It has no logins and is meant for the home network only.
+
+Try it by hand (see "Running the CLI"):
+
+```
+python3 -m household serve --vault <vault>
+```
+
+It listens on port 7860 on all addresses (`--host` and `--port` change that). Open `http://<host>:7860` from any device on the network. It writes only one startup line to `Logs/household.log`.
+
+To keep it running, use the systemd user unit:
+
+```
+mkdir -p ~/.config/systemd/user
+cp <lmf>/features/household/systemd/household-sop-reader.service ~/.config/systemd/user/
+```
+
+Edit it and replace `<lmf>` and `<vault>` with absolute paths (`<lmf>` is a dedicated checkout kept on `main`). Then:
+
+```
+systemctl --user daemon-reload
+systemctl --user enable --now household-sop-reader.service
+```
+
+It restarts itself if it fails. `loginctl enable-linger $USER` keeps it running after logout.
+
+Optional: set `sop_reader_url` in `household.yaml` (for example `http://<host>:7860`) so each page shows a full link you can copy. Notes themselves cite SOPs by vault path (`SOPs/<name>.md#steps-3`), never by web address; see `SOPs/updating-sops.md`.
+
 ## Troubleshooting
 
 Every command records one line in `Logs/household.log`: what ran, with which flags, and what happened (refusals and errors included). Read it first when something went wrong. It is never edited by hand. Runs stopped with Ctrl-C are not logged. For calendar problems see `SOPs/calendar.md`.

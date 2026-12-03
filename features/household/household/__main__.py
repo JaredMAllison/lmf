@@ -441,6 +441,28 @@ def cmd_calendar_resolve(args) -> int:
     return 0
 
 
+def cmd_serve(args) -> int:
+    from household.web import make_server
+    vault = Path(args.vault)
+    if not vault.is_dir():
+        raise ConfigError(f"{vault} is not a directory")
+    try:
+        server = make_server(vault, args.host, args.port)
+    except OSError as e:
+        raise ConfigError(f"cannot listen on {args.host}:{args.port}: {e}") from e
+    port = server.server_address[1]
+    finish(args.runlog, args.vault, "ok", 0, f"serving on {args.host}:{port}")
+    args.logged_at_start = True        # the one startup line is written; _finish must not add another
+    print(f"serving http://{args.host}:{port}/", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="household")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -512,6 +534,11 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--keep", required=True, choices=["note", "calendar"])
     c.add_argument("--vault", default=".")
     c.set_defaults(func=cmd_calendar_resolve)
+    p = sub.add_parser("serve", help="read-only web reader for the household SOPs")
+    p.add_argument("--vault", default=".")
+    p.add_argument("--host", default="0.0.0.0")
+    p.add_argument("--port", type=int, default=7860)
+    p.set_defaults(func=cmd_serve)
     return parser
 
 
@@ -537,6 +564,8 @@ def main(argv=None) -> int:
 
 
 def _finish(args, log: RunLog, status: str, code: int, message: str = "") -> None:
+    if getattr(args, "logged_at_start", False):
+        return
     vault = getattr(args, "log_vault", None)
     if vault is None and args.command == "init":
         return                         # a failed init must not write into a directory that is not a vault
