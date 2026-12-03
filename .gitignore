@@ -44,6 +44,9 @@ Quota Insight/
 Quotes/
 scribner/
 System/
+# Vault folder names are ignored so real vault content never lands here.
+# Test fixture vaults (features/*/tests/fixtures/vault/) share these names:
+# add them with `git add -f`, or they silently stay untracked (lost 2026-12-03).
 Tasks/
 Vault/
 _ttf.md
