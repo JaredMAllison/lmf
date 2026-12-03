@@ -200,3 +200,44 @@ def summary_line(m: SessionMap) -> str:
     return (f"`{m.meta.get('map', '?')}` · now: {now_items[0] if now_items else '(none)'}"
             f" · {len(m.sections.get('Open', []))} open, {len(m.sections.get('Parked', []))} parked"
             f" · updated {m.meta.get('updated', '?')}")
+
+
+# --- Sweep: day close -----------------------------------------------------------
+
+@dataclass(frozen=True)
+class Item:
+    map_id: str
+    section: str  # "Open" | "Parked"
+    text: str
+
+
+def open_items(directory: Path) -> list[Item]:
+    """Open and Parked lines across all open maps: oldest map first, Open before
+    Parked, file order within each. The operator sees this list numbered from 1."""
+    items = []
+    for _, m in reversed(list_open(directory)):
+        map_id = str(m.meta.get("map", "?"))
+        for section in ("Open", "Parked"):
+            items += [Item(map_id, section, t) for t in m.sections.get(section, [])]
+    return items
+
+
+def inbox_line(item: Item, now: datetime) -> str:
+    text = re.sub(r"[\r\n]+", " ", item.text)
+    return f"- {now.strftime(TIME_FMT)} — [map {item.map_id}] {text}\n"
+
+
+def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int]) -> int:
+    """Append every item not in skip (1-based) to the inbox, then close every open
+    map. The inbox is appended to, never rewritten. Lines are written before maps
+    close, so a crash in between can duplicate a line but never lose one."""
+    lines = [inbox_line(it, now) for n, it in enumerate(open_items(directory), 1) if n not in skip]
+    if lines:
+        existing = inbox.read_text(encoding="utf-8") if inbox.exists() else ""
+        with open(inbox, "a", encoding="utf-8") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            f.writelines(lines)
+    for p, _ in list_open(directory):
+        close_map(p, now)
+    return len(lines)
