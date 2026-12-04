@@ -63,9 +63,7 @@ def test_apply_starts_standby_never_writer(tmp_path):
     apply_all(ctx)
     mut = ctx.runner.mutating_calls()
     assert ["systemctl", "--user", "enable", "--now", "lmf-t-web.service"] in mut
-    for c in ctx.runner.calls:
-        if "daemon-reload" in c:
-            continue
+    for c in ctx.runner.mutating_calls():
         assert not any("lmf-t-eng" in a or "lmf-t-hook" in a for a in c), c
 
 
@@ -105,7 +103,7 @@ def test_start_writers_enables_and_sets_role(tmp_path):
     apply_all(ctx)
     ctx.runner.calls.clear()
     rows = units.start_writers(ctx, i_am_the_host=True)
-    assert sysargs(ctx) == [["enable", "--now", "lmf-t-eng.timer"],
+    assert [c for c in sysargs(ctx) if c[0] in ("enable", "disable")] == [["enable", "--now", "lmf-t-eng.timer"],
                             ["enable", "--now", "lmf-t-hook.service"]]
     assert all(r.state == "running" for r in rows)
     assert read_role(tmp_path) == "host"
@@ -159,3 +157,75 @@ def test_check_flags_role_mismatch(tmp_path):
     write_role(tmp_path, "host")
     ctx2 = make(tmp_path, [svc("hook", "writer")])
     assert units.check_units(ctx2)[0].state.startswith("failed (writer not running")
+
+
+def CP(out="", rc=0):
+    return subprocess.CompletedProcess([], rc, out, "")
+
+
+def test_partial_start_writers_rolls_back(tmp_path):
+    ctx = make(tmp_path, [svc("a", "writer"), svc("b", "writer")], responses={
+        ("systemctl", "--user", "enable", "--now", "lmf-t-b.service"): CP(rc=1)})
+    apply_all(ctx)
+    ctx.runner.calls.clear()
+    rows = units.start_writers(ctx, i_am_the_host=True)
+    assert len(rows) == 1 and rows[0].state.startswith("failed (") and "b" in rows[0].state
+    assert "rolled back" in rows[0].state
+    assert ["disable", "--now", "lmf-t-a.service"] in sysargs(ctx)
+    assert read_role(tmp_path) == "standby"
+
+
+def test_start_writers_refuses_when_writer_blocked(tmp_path):
+    ctx = make(tmp_path, [Service("w", "writer", "unit", "app", ".", "x", None, False, {},
+                                  "envf", [], None, None)])
+    apply_all(ctx)
+    ctx.runner.calls.clear()
+    rows = units.start_writers(ctx, i_am_the_host=True)  # secret file absent
+    assert rows[0].state.startswith("failed (refused") and ctx.runner.mutating_calls() == []
+    assert read_role(tmp_path) == "standby"
+
+
+def test_writer_active_on_standby_row_failed(tmp_path):
+    ctx = make(tmp_path, [svc("hook", "writer")], responses={
+        ("systemctl", "--user", "is-active"): CP("active\n")})
+    rows = apply_all(ctx)
+    assert rows[-1].state == "failed (writer running but role is standby)"
+    assert ctx.runner.mutating_calls() == [["systemctl", "--user", "daemon-reload"]]
+
+
+def test_writer_changed_while_running_warns(tmp_path):
+    ctx = make(tmp_path, [svc("hook", "writer")], responses={
+        ("systemctl", "--user", "is-active"): CP("active\n")})
+    write_role(tmp_path, "host")
+    apply_all(ctx)
+    ctx.cfg.services[0] = svc("hook", "writer", command="python other.py")
+    rows = apply_all(ctx)
+    assert rows[-1].state.startswith("warning (unit changed while running")
+    assert not any(c[2] in ("restart", "stop", "start") for c in ctx.runner.calls if len(c) > 2)
+
+
+def test_newline_in_command_rejected(tmp_path):
+    ctx = make(tmp_path, [svc("web", "standby", command="python a.py\nExecStartPre=/bin/evil")])
+    rows = apply_all(ctx)
+    assert rows[0].state == "failed (invalid character in command)"
+    assert not (tmp_path / UDIR).exists()
+    assert ctx.runner.mutating_calls() == []
+
+
+def test_percent_in_env_escaped(tmp_path):
+    ctx = make(tmp_path, [svc("web", "standby", env={"A": "100%h"})])
+    apply_all(ctx)
+    assert 'Environment="A=100%%h"' in (tmp_path / UDIR / "lmf-t-web.service").read_text()
+
+
+def test_plan_reports_pending_restart(tmp_path):
+    ctx = make(tmp_path, [svc("web", "standby"), svc("other", "standby")], responses={
+        ("systemctl", "--user", "is-active"): CP("active\n"),
+        ("systemctl", "--user", "is-enabled"): CP("enabled\n")})
+    apply_all(ctx)
+    ctx.cfg.services[0] = svc("web", "standby", command="python new.py")
+    rows = [s.plan(ctx) for s in units.unit_steps(ctx.cfg, set())]
+    states = {r.piece: r.state for r in rows}
+    assert states["systemd daemon-reload"] == "would change: daemon-reload"
+    assert states["service web"].startswith("would change: restart")
+    assert states["service other"] == "running"
