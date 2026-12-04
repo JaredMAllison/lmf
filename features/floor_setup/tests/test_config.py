@@ -101,3 +101,26 @@ def test_unit_name_path_escape_rejected(tmp_path, old, new):
     with pytest.raises(ConfigError) as e:
         load_config(_variant(tmp_path, old, new))
     assert "name" in str(e.value)
+
+
+@pytest.mark.parametrize("old,new,key", [
+    ('host_name = "floor-host"', 'host_name = "a\\nb"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "a\\n"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "a/b"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "a,b"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "a=b"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "-a"', "host_name"),
+    ('host_name = "floor-host"', 'host_name = "a..b"', "host_name"),
+    ('host_ip = "192.0.2.10"', 'host_ip = "300.1.1.1"', "host_ip"),
+    ('host_ip = "192.0.2.10"', 'host_ip = "192.0.2.10\\n"', "host_ip"),
+])
+def test_bad_instance_host_rejected(tmp_path, old, new, key):
+    with pytest.raises(ConfigError) as e:
+        load_config(_variant(tmp_path, old, new))
+    assert "instance" in str(e.value) and key in str(e.value)
+
+
+@pytest.mark.parametrize("name", ["example", "floor.example.invalid"])
+def test_valid_host_name_accepted(tmp_path, name):
+    cfg = load_config(_variant(tmp_path, 'host_name = "floor-host"', f'host_name = "{name}"'))
+    assert cfg.instance.host_name == name and cfg.instance.host_ip == "192.0.2.10"
