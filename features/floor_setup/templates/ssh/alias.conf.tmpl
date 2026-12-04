@@ -5,3 +5,7 @@ Host lmf-backup
     IdentityFile ~/.ssh/lmf-backup
     IdentitiesOnly yes
     IdentityAgent none
+    StrictHostKeyChecking accept-new
+    BatchMode yes
+    ConnectTimeout 30
+    UserKnownHostsFile ~/.ssh/known_hosts.d/lmf-backup

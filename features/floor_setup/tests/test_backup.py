@@ -181,3 +181,29 @@ def test_check_states(tmp_path):
     assert backup.check_backup(make(tmp_path, runner=_show(_fmt(recent), "2"))).state == "failed (last backup exited 2)"
     assert backup.check_backup(make(tmp_path, runner=_show(""))).state == "warning (backup has not run yet)"
     assert backup.check_backup(make(tmp_path, runner=_show("n/a"))).state == "warning (backup has not run yet)"
+
+
+def test_alias_unattended_host_key_handling(tmp_path):
+    ctx = make(tmp_path)
+    backup.SshAliasStep().apply(ctx)
+    conf = (tmp_path / ".ssh/config.d/lmf-backup.conf").read_text()
+    for line in ("StrictHostKeyChecking accept-new", "BatchMode yes", "ConnectTimeout 30",
+                 "UserKnownHostsFile ~/.ssh/known_hosts.d/lmf-backup"):
+        assert line in conf
+    assert (tmp_path / ".ssh/known_hosts.d").stat().st_mode & 0o777 == 0o700
+
+
+def test_symlinked_ssh_config_preserved(tmp_path):
+    ctx = make(tmp_path)
+    dots = tmp_path / "dots"
+    dots.mkdir()
+    orig = "Host box\n    User bob\n"
+    (dots / "ssh_config").write_text(orig)
+    (tmp_path / ".ssh").mkdir()
+    link = tmp_path / ".ssh" / "config"
+    link.symlink_to(dots / "ssh_config")
+    assert backup.SshAliasStep().apply(ctx).state == "installed"
+    assert link.is_symlink()
+    text = (dots / "ssh_config").read_text()
+    assert text.count(backup.INCLUDE) == 1 and text.endswith(orig)
+    assert (dots / "ssh_config").stat().st_mode & 0o777 == 0o600
