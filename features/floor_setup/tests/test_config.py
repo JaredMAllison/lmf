@@ -78,3 +78,14 @@ def test_tilde_expands_against_home(tmp_path):
     cfg = load_config(EXAMPLE, home=tmp_path)
     vault = next(r for r in cfg.repos if r.name == "vault")
     assert vault.path == tmp_path / "vault"
+
+
+def test_repo_url_with_credentials_rejected(tmp_path):
+    p = _variant(
+        tmp_path,
+        "https://git.example.invalid/example/vault.git",
+        "https://alice:tok@git.example.invalid/example/vault.git",
+    )
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "[repo]" in str(e.value) and "url" in str(e.value)

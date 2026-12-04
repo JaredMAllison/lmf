@@ -6,6 +6,7 @@ Every error is a ConfigError whose message names the section and key.
 from __future__ import annotations
 
 import tomllib
+from urllib.parse import urlsplit
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -176,9 +177,14 @@ def _single(raw: dict, key: str, required: bool) -> dict | None:
 
 def _parse_repo(t: dict, home: Path) -> Repo:
     _check_keys("repo", t, {"name", "url", "path", "branch", "follow", "token_secret"})
+    url = _get("repo", t, "url", str)
+    parts = urlsplit(url)
+    if parts.scheme in ("http", "https") and (parts.username or parts.password or "@" in parts.netloc):
+        raise ConfigError(
+            "[repo] key 'url' must not embed credentials; use token_secret instead")
     return Repo(
         name=_get("repo", t, "name", str),
-        url=_get("repo", t, "url", str),
+        url=url,
         path=_path(_get("repo", t, "path", str), home),
         branch=_get("repo", t, "branch", str),
         follow=_choice("repo", t, "follow", ("ff-only", "none")),

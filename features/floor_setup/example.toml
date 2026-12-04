@@ -79,11 +79,11 @@ writes_committed = false       # does the writer commit what it writes?
 push_path_configured = false   # is a push path set up?
 
 [backup]                       # optional section
-target_host = "backup.example.invalid"
-target_user = "backup"
-target_path = "/srv/backup/example"
-paths = ["~/vault"]
-schedule = "daily"
-password_secret = "backup_password"
-restic_version = "0.0.0"
-restic_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+target_host = "backup.example.invalid"  # host that receives backups
+target_user = "backup"  # ssh user on the target host
+target_path = "/srv/backup/example"  # directory on the target for the restic repo
+paths = ["~/vault"]  # paths to back up (~ = home)
+schedule = "daily"  # systemd OnCalendar expression for the backup timer
+password_secret = "backup_password"  # secret holding the restic repo password
+restic_version = "0.0.0"  # pinned restic release to install
+restic_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"  # sha256 of the pinned restic binary
