@@ -366,6 +366,11 @@ def _validate_references(cfg: Config) -> None:
             raise ConfigError(
                 f"[operator] key 'upstream' = '{o.upstream}' is not a defined container service")
         need_secret("operator", "htpasswd_secret", o.htpasswd_secret)
+        up = next(s for s in cfg.services if s.name == o.upstream)
+        if up.port is not None:
+            raise ConfigError(
+                f'[service "{up.name}"] key \'port\' is set but it is the upstream of an operator; '
+                "an operator upstream is reached through its TLS front; publishing it would bypass auth")
     for s in cfg.services:
         where = f'service "{s.name}"'
         if s.repo is not None and s.repo not in repos:

@@ -179,6 +179,24 @@ def test_apply_then_apply_is_noop(world, capsys):
     assert read_role(world["home"]) == "standby"
 
 
+def with_published_container(txt, port):
+    """A second, non-upstream container that publishes `port` (an operator
+    upstream may not publish: it would bypass its TLS front)."""
+    return txt + f'''
+[[service]]
+name = "metrics"
+class = "standby"
+kind = "container"
+repo = "cockpit"
+command = "serve"
+port = {port}
+[service.container]
+build_repo = "cockpit"
+dockerfile = "Dockerfile"
+internal_port = 8081
+'''
+
+
 def free_port():
     import socket
     s = socket.socket()
@@ -398,13 +416,13 @@ def test_check_healthy_standby_exits_0(world, capsys):
     txt = world["cfg"].read_text().replace("59443", str(tls_port))
     wport = free_port()
     txt = txt.replace('command = "python3 surface.py"', f'command = "python3 surface.py"\nport = {wport}')
-    txt = txt.replace('command = "serve"', f'command = "serve"\nport = {cport}')
+    txt = with_published_container(txt, cport)
     world["cfg"].write_text(txt)
     try:
         cli(world, "apply", runner=RecordingRunner(responses=ACTIVE))
         capsys.readouterr()
         r = RecordingRunner(responses={**ACTIVE, ("docker-compose", "-p"): subprocess.CompletedProcess(
-            [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
+            [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\nlmf-example_metrics_1   serve   Up 3 minutes\n", "")})
         assert cli(world, "check", runner=r) == 0
         out = capsys.readouterr().out
         assert str(wport) not in out
@@ -416,12 +434,11 @@ def test_check_healthy_standby_exits_0(world, capsys):
 
 def test_check_probes_published_container_port_and_reports_closed(world, capsys):
     cport = free_port()
-    world["cfg"].write_text(world["cfg"].read_text().replace(
-        'command = "serve"', f'command = "serve"\nport = {cport}'))
+    world["cfg"].write_text(with_published_container(world["cfg"].read_text(), cport))
     cli(world, "apply", runner=RecordingRunner(responses=ACTIVE))
     capsys.readouterr()
     r = RecordingRunner(responses={**ACTIVE, ("docker-compose", "-p"): subprocess.CompletedProcess(
-        [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
+        [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\nlmf-example_metrics_1   serve   Up 3 minutes\n", "")})
     assert cli(world, "check", runner=r) == 1
     assert table(capsys.readouterr().out)[f"port {cport}"] == f"failed (port {cport} not answering)"
 
