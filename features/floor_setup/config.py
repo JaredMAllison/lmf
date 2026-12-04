@@ -172,6 +172,8 @@ def _hostname(section: str, table: dict, key: str) -> str:
 def _ip(section: str, table: dict, key: str) -> str:
     val = _get(section, table, key, str)
     try:
+        if "%" in val:  # IPv6 scope ids are free text; they would reach certs/nginx unescaped
+            raise ValueError("scope id")
         return str(ipaddress.ip_address(val))
     except ValueError:
         raise ConfigError(f"[{section}] key '{key}' = {val!r} is not a valid IP address") from None

@@ -113,6 +113,9 @@ def test_unit_name_path_escape_rejected(tmp_path, old, new):
     ('host_name = "floor-host"', 'host_name = "a..b"', "host_name"),
     ('host_ip = "192.0.2.10"', 'host_ip = "300.1.1.1"', "host_ip"),
     ('host_ip = "192.0.2.10"', 'host_ip = "192.0.2.10\\n"', "host_ip"),
+    ('host_ip = "192.0.2.10"', 'host_ip = "fe80::1%eth0"', "host_ip"),
+    ('host_ip = "192.0.2.10"', 'host_ip = "fe80::1%a\\nb"', "host_ip"),
+    ('host_ip = "192.0.2.10"', 'host_ip = "fe80::1%a,DNS:x"', "host_ip"),
 ])
 def test_bad_instance_host_rejected(tmp_path, old, new, key):
     with pytest.raises(ConfigError) as e:
@@ -124,3 +127,8 @@ def test_bad_instance_host_rejected(tmp_path, old, new, key):
 def test_valid_host_name_accepted(tmp_path, name):
     cfg = load_config(_variant(tmp_path, 'host_name = "floor-host"', f'host_name = "{name}"'))
     assert cfg.instance.host_name == name and cfg.instance.host_ip == "192.0.2.10"
+
+
+def test_plain_ipv6_accepted(tmp_path):
+    cfg = load_config(_variant(tmp_path, 'host_ip = "192.0.2.10"', 'host_ip = "2001:db8::1"'))
+    assert cfg.instance.host_ip == "2001:db8::1"
