@@ -84,24 +84,24 @@ def run(ctx: Ctx) -> tuple[list[Result], set[str]]:
     user = os.environ.get("USER", "")
     linger = ctx.runner.run(["loginctl", "show-user", user, "-p", "Linger"])
     if "Linger=yes" not in linger.stdout:
-        rows.append(Result("linger", "failed (warn: linger not enabled)"))
+        rows.append(Result("linger", "warning (linger not enabled)"))
     else:
         rows.append(Result("linger", "installed"))
 
     free = shutil.disk_usage(ctx.home).free
     if free < MIN_DISK:
-        rows.append(Result("disk", "failed (warn: under 2 GiB free)"))
+        rows.append(Result("disk", "warning (under 2 GiB free)"))
     else:
         rows.append(Result("disk", "installed"))
     mem = _mem_available_kb()
     if mem is not None and mem < MIN_MEM_KB:
-        rows.append(Result("memory", "failed (warn: under 1 GiB available)"))
+        rows.append(Result("memory", "warning (under 1 GiB available)"))
     else:
         rows.append(Result("memory", "installed"))
 
     masked = ctx.runner.run(["systemctl", "is-enabled", "sleep.target", "suspend.target"])
     if masked.stdout.split() != ["masked", "masked"]:
-        rows.append(Result("sleep-masked", "failed (warn: sleep/suspend targets not masked)"))
+        rows.append(Result("sleep-masked", "warning (sleep/suspend targets not masked)"))
     else:
         rows.append(Result("sleep-masked", "installed"))
 
@@ -109,25 +109,26 @@ def run(ctx: Ctx) -> tuple[list[Result], set[str]]:
     secret_state: dict[str, str | None] = {}
     for name, sec in ctx.cfg.secrets.items():
         if not sec.path.exists():
-            secret_state[name] = f"skipped (missing secret {name})"
+            secret_state[name] = f"missing secret {name}"
         else:
             mode = sec.path.stat().st_mode & 0o777
             secret_state[name] = (None if mode == 0o600
-                                  else f"skipped (secret {name} mode {mode:o}, need 600)")
+                                  else f"secret {name} mode {mode:o}, need 600")
 
     for svc in ctx.cfg.services:
         needed = list(svc.secrets)
         if svc.env_file_secret:
             needed.append(svc.env_file_secret)
+        reasons = []
         for name in needed:
             msg = secret_state.get(name)
             if msg:
-                rows.append(Result(svc.name, msg))
-                blocked.add(svc.name)
-                break
-        # Port is checked independently so both reasons are visible.
+                reasons.append(msg)
+        # Port is checked independently so every reason is visible.
         if svc.port is not None and not _port_free(svc.port) and not _owned_by_floor(ctx, svc):
-            rows.append(Result(svc.name, f"skipped (port {svc.port} in use)"))
+            reasons.append(f"port {svc.port} in use")
+        if reasons:
+            rows.append(Result(svc.name, f"skipped ({'; '.join(dict.fromkeys(reasons))})"))
             blocked.add(svc.name)
 
     return rows, blocked
