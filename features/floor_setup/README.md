@@ -1,0 +1,56 @@
+# floor_setup
+
+A stdlib-only, rootless script that installs an LMF floor on a bare machine
+from one TOML instance config. It clones repos, makes virtualenvs, issues a
+private TLS CA and server cert, writes systemd user units, builds and runs
+the standby containers, and installs the host-to-standby backup. Writers
+(the one-host-at-a-time services) are never started by `apply`; only
+`start-writers` starts them, at cutover.
+
+## Commands
+
+Run from the LMF repo root. `--config <path>` is required on every command.
+
+```
+python3 -m features.floor_setup.floor_setup [plan] --config floor.toml
+python3 -m features.floor_setup.floor_setup apply  --config floor.toml
+python3 -m features.floor_setup.floor_setup check  --config floor.toml
+python3 -m features.floor_setup.floor_setup start-writers --i-am-the-host --config floor.toml
+python3 -m features.floor_setup.floor_setup stop-writers  --config floor.toml
+```
+
+| Command | What it does |
+|---|---|
+| `plan` (default) | Prints what `apply` would change. Changes nothing. |
+| `apply` | Installs everything in order: preflight, repos, venvs, TLS, units, containers, backup. Safe to re-run; a finished piece reports `unchanged`. A piece that failed or was blocked is skipped along with the services that depend on it, and is retried next run. |
+| `check` | Read-only health report: preflight, units, containers, listening ports, backup freshness, role. Writes nothing. |
+| `start-writers` | Starts the writers and records role `host`. Needs `--i-am-the-host` and `[commit]` `writes_committed` and `push_path_configured` both true. |
+| `stop-writers` | Stops the writers and records role `standby`. |
+
+Exit codes: `0` all ok (warnings allowed), `1` any `failed (...)` row,
+`2` config error or a missing tool (git, python, podman, ...).
+
+Report states: `installed`, `running`, `unchanged`,
+`stopped (writer: host is elsewhere)`, `would change: <what>`,
+`skipped (<reason>)`, `warning (<reason>)`, `failed (<reason>)`. `check`
+prints `running`, `installed`, `stopped (writer: host is elsewhere)`,
+`skipped`, `warning` and `failed` rows (never `unchanged` or `would change`).
+
+No secret content is ever printed; only secret names and file modes.
+
+## Config reference
+
+The reference is [`example.toml`](example.toml): every key is there with a
+placeholder value and a comment saying what it is. Copy it and edit. It is
+not duplicated here so the two cannot drift. Unknown keys are rejected.
+
+## Rebuild under stress
+
+1. Get the instance's config from its private repo (not `example.toml`, which is only a reference). Clone LMF, check out the config, and run `loginctl enable-linger $USER` once.
+2. Put every secret file the config names in place with mode 600, from wherever you keep them. The script never creates or chmods them.
+3. Run `plan`. On a bare machine some rows read `skipped (blocked: ... repo not cloned)`; they clear once `apply` has cloned. Only `failed` rows and missing or wrong-mode secrets need fixing first.
+4. Run `apply`. If it stops on a failure, fix that and run `apply` again; finished work is not redone. Install the printed `authorized_keys` line on the backup target.
+5. Run `check`: every row should be `running`, `installed` or an expected writer `stopped (writer: host is elsewhere)`; a `warning` is allowed. Phones and laptops trust the local CA at `~/.config/lmf/tls/ca.crt`.
+6. At cutover only: run `stop-writers` on the old host and confirm its writers are down (one host runs writers, never two), then on this machine run `start-writers --i-am-the-host`.
+
+A container with a `port` publishes it on the LAN as `<port>:<internal_port>`. A container named as an operator's `upstream` must not set `port`: it is reached through its TLS front over the compose network, and publishing it would bypass auth (config rejects it). Set `[service.container] user = "0:0"` when a non-root image must read a mode-600 secret: under rootless Podman `0:0` is the unprivileged host user. Use `context = "<subdir>"` when the Dockerfile expects a subdirectory of the repo as its build context.

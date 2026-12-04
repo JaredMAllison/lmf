@@ -67,3 +67,4 @@ Full inventory of features, skills, and memory types. Each entry tagged:
 | Feature | Purpose | Tag |
 |---|---|---|
 | vault-schema | Declared type registry (`vault-schema.yaml`); validate notes, report drift, generate schema docs and a Mermaid map, draft a registry from an existing vault | [universal] |
+| floor_setup | Rootless script that installs an LMF floor on a bare machine from an instance config; writers start only at cutover | [universal] |

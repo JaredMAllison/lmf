@@ -1,0 +1,11 @@
+# Managed by lmf floor_setup. Edits are overwritten by apply.
+[Unit]
+Description=$description
+
+[Service]
+$type_line
+WorkingDirectory=$workdir
+ExecStart=$exec_start
+$env_lines
+Restart=$restart
+$install_block
