@@ -67,6 +67,46 @@ def _expand(ctx: Ctx, vol: str) -> str:
     return str(ctx.home / vol[2:]) if vol.startswith("~/") else vol
 
 
+def _volume_source(vol: str) -> str:
+    return vol.split(":", 1)[0]
+
+
+def _is_named(vol: str) -> bool:
+    """A source that is not a path is a compose named volume (e.g. "models:/models")."""
+    src = _volume_source(vol)
+    return not src.startswith(("/", ".", "~"))
+
+
+def _named_volumes(ctx: Ctx, sh: "_Shared") -> list[str]:
+    names = set()
+    for s in _container_services(ctx.cfg):
+        if s.cls != "standby" or s.name in sh.out or s.name not in sh.refs:
+            continue
+        for v in s.container.volumes:
+            if _is_named(v):
+                src = _volume_source(v)
+                if not _SAFE_NAME.match(src):
+                    raise ValueError(f"invalid volume name {src}")
+                names.add(src)
+    return sorted(names)
+
+
+def _missing_bind_sources(ctx: Ctx, sh: "_Shared") -> list[Path]:
+    """Host folders a running container would bind-mount but that do not exist yet.
+
+    Rootless Podman refuses a bind mount whose source is missing (Docker creates it)."""
+    missing = []
+    for s in _container_services(ctx.cfg):
+        if s.cls != "standby" or s.name in sh.out or s.name not in sh.refs:
+            continue
+        for v in s.container.volumes:
+            if not _is_named(v):
+                p = Path(_volume_source(_expand(ctx, v)))
+                if not p.exists() and p not in missing:
+                    missing.append(p)
+    return missing
+
+
 def _mount(path: Path, dest: str) -> str:
     p = str(path)
     if ":" in p:
@@ -245,6 +285,9 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
         project=_q(project(cfg)), services="\n".join(blocks) if blocks else "  {}")
     if not blocks:
         text = text.replace("services:\n  {}", "services: {}")
+    named = _named_volumes(ctx, sh)
+    if named:
+        text = text.rstrip("\n") + "\nvolumes:\n" + "".join(f"  {n}: {{}}\n" for n in named)
     return text, names
 
 
@@ -372,6 +415,15 @@ class ComposeStep:
         self.sh.compose_text, self.sh.up_names = text, names
         self.sh.up_digest = hashlib.sha256(
             (text + "\0" + " ".join(names)).encode()).hexdigest()
+        missing = _missing_bind_sources(ctx, self.sh)
+        outside = [p for p in missing if not p.is_relative_to(ctx.home)]
+        if outside:
+            return Result(self.piece, "failed (bind mount source missing: "
+                          + ", ".join(map(str, outside)) + ")")
+        if missing and not apply:
+            return Result(self.piece, "would change: create " + ", ".join(map(str, missing)))
+        for p in missing:   # only under home: an empty folder, owner-only
+            p.mkdir(mode=0o700, parents=True)
         return _write(compose_path(ctx), text, self.piece, apply)
 
     def plan(self, ctx: Ctx) -> Result:
