@@ -152,3 +152,38 @@ def test_clone_failure_is_failed(world):
     cfg = world["ctx"].cfg
     cfg.repos[0] = bad
     assert repos.repo_steps(cfg)[0].apply(world["ctx"]).state.startswith("failed (")
+
+
+def test_existing_non_repo_dir_fails(world):
+    world["clone"].mkdir()
+    (world["clone"] / "stuff.txt").write_text("x")
+    r = step(world).apply(world["ctx"])
+    assert r.state.startswith("failed (") and "not a clone of vault" in r.state
+
+
+def test_path_inside_other_repo_is_not_treated_as_clone(world, tmp_path):
+    outer = world["author"]
+    inner = outer / "sub"
+    inner.mkdir()
+    (inner / "f.txt").write_text("x")
+    cfg = world["ctx"].cfg
+    cfg.repos[0] = Repo(**{**world["repo"].__dict__, "path": inner})
+    world["ctx"].runner.calls.clear()
+    r = repos.repo_steps(cfg)[0].apply(world["ctx"])
+    assert r.state.startswith("failed (") and "not a clone" in r.state
+    assert not any(c[3:4] in (["fetch"], ["merge"]) for c in world["ctx"].runner.calls)
+
+
+def test_credential_helpers_disabled(world, tmp_path):
+    gcfg = tmp_path / "gitconfig"
+    gcfg.write_text("[credential]\n\thelper = store\n")
+    env = repos.askpass_env(world["ctx"], world["repo"])
+    env.update(HOME=str(tmp_path), GIT_CONFIG_GLOBAL=str(gcfg))
+    subprocess.run(["git", "credential", "approve"], env=env, text=True, check=True,
+                   input=f"protocol=https\nhost=example.invalid\nusername=u\npassword={TOKEN}\n\n")
+    assert not (tmp_path / ".git-credentials").exists()
+    # sanity: without the override, the store helper does write it
+    env2 = {k: v for k, v in env.items() if not k.startswith("GIT_CONFIG_KEY") and k != "GIT_CONFIG_COUNT"}
+    subprocess.run(["git", "credential", "approve"], env=env2, text=True, check=True,
+                   input="protocol=https\nhost=example.invalid\nusername=u\npassword=zzz\n\n")
+    assert (tmp_path / ".git-credentials").exists()

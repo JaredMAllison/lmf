@@ -30,7 +30,10 @@ def _render_askpass(ctx: Ctx) -> Path:
 
 def askpass_env(ctx: Ctx, repo: Repo) -> dict:
     """Env for git: no prompting, plus askpass for private repos."""
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    # An empty credential.helper resets the list, so git never saves the token.
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper",
+           "GIT_CONFIG_VALUE_0": ""}
     if repo.token_secret:
         env["GIT_ASKPASS"] = str(_render_askpass(ctx))
         env["LMF_TOKEN_FILE"] = str(ctx.cfg.secrets[repo.token_secret].path)
@@ -62,8 +65,9 @@ class RepoStep:
                 return Result(self.piece, f"failed (clone: {r.stderr.strip()[:200]})")
             return Result(self.piece, "installed", f"cloned {repo.branch}")
 
-        if self._git(ctx, env, "rev-parse", "--git-dir").returncode != 0:
-            return Result(self.piece, "failed (path exists and is not a git repo)")
+        top = self._git(ctx, env, "rev-parse", "--show-toplevel")
+        if top.returncode != 0 or Path(top.stdout.strip()).resolve() != repo.path.resolve():
+            return Result(self.piece, f"failed ({repo.path} exists but is not a clone of {repo.name})")
         if repo.follow == "none":
             return Result(self.piece, "unchanged")
 
