@@ -239,3 +239,31 @@ def test_front_recreated_on_conf_or_cert_change_then_idempotent(tmp_path):
     ctx.runner.calls.clear()
     run_all(ctx)
     assert ctx.runner.mutating_calls() == []
+
+
+def two_containers(tmp_path):
+    return make(tmp_path, [csvc("web"), csvc("api")],
+                [Operator("alice", 9443, "web", "htp")])
+
+
+def test_failed_tls_skips_fronts_but_other_containers_come_up(tmp_path):
+    ctx = two_containers(tmp_path)
+    rows = {s.piece: s.apply(ctx) for s in containers.container_steps(ctx.cfg, set(), tls_failed=True)}
+    assert rows["nginx alice"].state == "skipped (tls failed)"
+    doc = yaml.safe_load(compose(tmp_path))
+    assert set(doc["services"]) == {"web", "api"}
+    assert rows["containers up"].state == "running"
+
+
+def test_blocked_upstream_skips_front(tmp_path):
+    ctx = two_containers(tmp_path)
+    rows = {s.piece: s.apply(ctx) for s in containers.container_steps(ctx.cfg, {"web"})}
+    assert rows["nginx alice"].state.startswith("skipped")
+    assert set(yaml.safe_load(compose(tmp_path))["services"]) == {"api"}
+
+
+def test_compose_cmd_falls_back_to_podman(tmp_path):
+    import subprocess as sp
+    ctx = two_containers(tmp_path)
+    ctx.runner.responses[("docker-compose", "--version")] = sp.CompletedProcess([], 127, "", "")
+    assert containers.compose_cmd(ctx) == ["podman", "compose"]

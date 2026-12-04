@@ -21,24 +21,46 @@ from features.floor_setup.core import Ctx, Result, Runner
 FATAL_PIECES = {"python", "git", "podman", "compose", "openssl", "systemctl --user"}
 
 
-def _bad(r: Result) -> bool:
-    return r.state.startswith(("failed", "skipped"))
+def _blocks_dependents(r: Result) -> bool:
+    """Only a failed piece, or one that cannot run at all, blocks what depends on it.
+
+    A dirty tree or a different branch is the normal state of a host's repo
+    and must not take its services down.
+    """
+    return (r.state.startswith("failed")
+            or r.state.startswith("skipped (missing secret")
+            or r.state.startswith("skipped (repo not cloned"))
 
 
 def _run(steps: list, ctx: Ctx) -> list[Result]:
     return [s.plan(ctx) if ctx.dry else s.apply(ctx) for s in steps]
 
 
-def _block_dependents(cfg: Config, blocked: set[str], results: list[Result]) -> None:
-    """A repo or venv that failed or was skipped blocks the services built on it."""
-    bad = {r.piece.split(" ", 1)[1] for r in results
-           if " " in r.piece and r.piece.split(" ", 1)[0] in ("repo", "venv") and _bad(r)}
-    for s in cfg.services:
-        uses = {s.repo} if s.repo else set()
-        if s.container:
-            uses.add(s.container.build_repo)
-        if uses & bad:
-            blocked.add(s.name)
+def _block_dependents(cfg: Config, blocked: set[str], why: dict[str, str],
+                      results: list[Result]) -> None:
+    """A repo or venv that cannot be used blocks the services built on it."""
+    for r in results:
+        kind, _, name = r.piece.partition(" ")
+        if kind not in ("repo", "venv") or not _blocks_dependents(r):
+            continue
+        for s in cfg.services:
+            uses_repo = s.repo == name or (s.container and s.container.build_repo == name)
+            if kind == "venv" and not s.venv:
+                uses_repo = False
+            if uses_repo and s.name not in blocked:
+                blocked.add(s.name)
+                why[s.name] = f"skipped (blocked: {r.piece} {r.state})"
+
+
+def _reword(rows: list[Result], why: dict[str, str]) -> list[Result]:
+    """Name the real cause on rows blocked by a repo/venv rather than by preflight."""
+    out = []
+    for r in rows:
+        name = r.piece.split(" ", 1)[1] if " " in r.piece else ""
+        if r.state == "skipped (blocked by preflight)" and name in why:
+            r = Result(r.piece, why[name], r.why)
+        out.append(r)
+    return out
 
 
 def _plan_after_clone(cfg: Config, earlier: list[Result], res: list[Result]) -> list[Result]:
@@ -67,6 +89,8 @@ def pipeline(ctx: Ctx) -> tuple[list[Result], bool]:
     out = list(rows)
     if any(r.piece in FATAL_PIECES and r.state.startswith("failed") for r in rows):
         return out, True
+    why: dict[str, str] = {}
+    tls_failed = False
     for build in (
         lambda: repos.repo_steps(cfg),
         lambda: venvs.venv_steps(cfg),
@@ -74,12 +98,13 @@ def pipeline(ctx: Ctx) -> tuple[list[Result], bool]:
     ):
         res = _run(build(), ctx)
         out += res
-        _block_dependents(cfg, blocked, res)
-    out += _run(units.unit_steps(cfg, blocked), ctx)
-    res = _run(containers.container_steps(cfg, blocked), ctx)
+        _block_dependents(cfg, blocked, why, res)
+        tls_failed = tls_failed or any(r.piece == "tls" and r.state.startswith("failed") for r in res)
+    out += _reword(_run(units.unit_steps(cfg, blocked), ctx), why)
+    res = _run(containers.container_steps(cfg, blocked, tls_failed), ctx)
     if ctx.dry:
         res = _plan_after_clone(cfg, out, res)
-    out += res
+    out += _reword(res, why)
     if _backup_is_local(cfg):
         out.append(Result("backup", "failed (backup target is this host)"))
     else:
@@ -103,12 +128,12 @@ def check(ctx: Ctx) -> tuple[list[Result], bool]:
     if any(r.piece in FATAL_PIECES and r.state.startswith("failed") for r in rows):
         return out, True
     out += units.check_units(ctx)
-    env = containers._env(ctx)
+    env = containers.env(ctx)
     proj = containers.project(cfg)
     for s in cfg.services:
         if s.kind != "container" or s.cls != "standby":
             continue
-        r = ctx.runner.run(["docker-compose", "-p", proj, "ps"], env=env)
+        r = ctx.runner.run([*containers.compose_cmd(ctx), "-p", proj, "ps"], env=env)
         up = any(s.name in l and ("Up" in l or "running" in l) for l in r.stdout.splitlines())
         if r.returncode != 0:
             out.append(Result(f"container {s.name}", f"failed (compose ps rc {r.returncode})"))
@@ -116,7 +141,13 @@ def check(ctx: Ctx) -> tuple[list[Result], bool]:
             out.append(Result(f"container {s.name}", "running"))
         else:
             out.append(Result(f"container {s.name}", "failed (container not running)"))
-    ports = [(f"port {s.port}", s.port) for s in cfg.services if s.port is not None]
+    # Probe only ports that should answer: a writer's port is closed by design
+    # unless this host is the host; a container's own port is never published
+    # (its operator front's tls_port is, and is probed below).
+    role = state.read_role(ctx.home)
+    ports = [(f"port {s.port}", s.port) for s in cfg.services
+             if s.port is not None and s.kind != "container"
+             and (s.cls != "writer" or role == "host")]
     ports += [(f"port {o.tls_port}", o.tls_port) for o in cfg.operators]
     for piece, port in ports:
         out.append(Result(piece, "running") if _probe(port)

@@ -169,17 +169,102 @@ def test_apply_then_apply_is_noop(world, capsys):
     assert read_role(world["home"]) == "standby"
 
 
+def free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+ACTIVE = {
+    ("systemctl", "--user", "is-active", "lmf-example-webhook.service"):
+        subprocess.CompletedProcess([], 0, "active\n", ""),
+    ("systemctl", "--user", "is-enabled", "lmf-example-webhook.service"):
+        subprocess.CompletedProcess([], 0, "enabled\n", ""),
+}
+EARLIER = ("repo ", "venv ", "tls", "unit ", "service ", "systemd")
+
+
+def table(out):
+    rows = [l.split("|") for l in out.splitlines() if "|" in l]
+    return {a.strip(): b.strip() for a, b, *_ in rows}
+
+
 def test_resume_after_partial_failure(world, capsys):
     fail = subprocess.CompletedProcess([], 1, "", "boom")
-    r = RecordingRunner(responses={("podman", "build"): fail})
+    r = RecordingRunner(responses={**ACTIVE, ("podman", "build"): fail})
     assert cli(world, "apply", runner=r) == 1
     out = capsys.readouterr().out
     assert "container cockpit" in out and "failed (build: boom)" in out
-    r2 = RecordingRunner()
+    r2 = RecordingRunner(responses=ACTIVE)
     assert cli(world, "apply", runner=r2) == 0
-    builds = [c for c in r2.calls if c[:2] == ["podman", "build"]]
-    assert len(builds) == 1
+    states = table(capsys.readouterr().out)
+    for piece, st in states.items():
+        if piece.startswith(EARLIER):
+            assert st in ("unchanged", "running") or st.startswith("stopped (writer"), (piece, st)
+    muts = r2.mutating_calls()
+    assert len(muts) == 2, muts
+    assert muts[0][:2] == ["podman", "build"]
+    assert "up" in muts[1] and muts[1][0] == "docker-compose"
     assert not any(c[:2] == ["git", "clone"] for c in r2.calls)
+
+
+def test_dirty_repo_does_not_block_dependents(world, capsys):
+    assert cli(world, "apply", runner=RecordingRunner(responses=ACTIVE)) == 0
+    (world["home"] / "vault" / "Dockerfile").write_text("edited\n")
+    capsys.readouterr()
+    assert cli(world, "apply", runner=RecordingRunner(responses=ACTIVE)) == 0
+    states = table(capsys.readouterr().out)
+    assert states["repo vault"] == "skipped (dirty tree)"
+    assert states["unit webhook"] == "unchanged"
+    assert states["service webhook"] == "running"
+
+
+def test_failed_repo_row_names_the_cause(world, capsys):
+    txt = world["cfg"].read_text().replace(str(world["tmp"] / "vault.git"), str(world["tmp"] / "nope.git"))
+    world["cfg"].write_text(txt)
+    cli(world, "apply")
+    states = table(capsys.readouterr().out)
+    assert states["unit webhook"].startswith("skipped (blocked: repo vault failed (clone")
+
+
+def test_own_port_is_not_in_use_on_second_apply(world, capsys):
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    world["cfg"].write_text(world["cfg"].read_text().replace(
+        'command = "python3 webhook.py"', f'command = "python3 webhook.py"\nport = {port}'))
+    assert cli(world, "apply", runner=RecordingRunner(responses=ACTIVE)) == 0
+    held = socket.socket()
+    held.bind(("0.0.0.0", port))
+    held.listen()
+    try:
+        r = RecordingRunner(responses={**ACTIVE, (
+            "systemctl", "--user", "show", "-p", "MainPID", "lmf-example-webhook.service"):
+            subprocess.CompletedProcess([], 0, "MainPID=4242\n", "")})
+        capsys.readouterr()
+        assert cli(world, "apply", runner=r) == 0
+    finally:
+        held.close()
+    out = capsys.readouterr().out
+    assert "in use" not in out
+    assert table(out)["service webhook"] == "running"
+    assert r.mutating_calls() == []
+
+
+def test_compose_falls_back_to_podman_compose(world):
+    r = RecordingRunner(responses={
+        **ACTIVE,
+        ("docker-compose", "--version"): subprocess.CompletedProcess([], 127, "", "no"),
+        ("podman", "compose", "--version"): subprocess.CompletedProcess([], 0, "x", ""),
+    })
+    assert cli(world, "apply", runner=r) == 0
+    ups = [c for c in r.mutating_calls() if "up" in c]
+    assert ups and ups[0][:2] == ["podman", "compose"]
 
 
 def test_config_error_exits_2_before_any_change(world, capsys):
@@ -224,7 +309,7 @@ def test_failed_clone_blocks_dependent_services(world, capsys):
     out = capsys.readouterr().out
     assert "failed (clone" in out
     assert not (world["home"] / ".config/systemd/user/lmf-example-webhook.service").exists()
-    assert "skipped (blocked by preflight)" in out
+    assert "skipped (blocked: repo vault failed" in out
 
 
 def test_report_never_contains_secret_content(world, capsys):
@@ -293,3 +378,27 @@ def test_backup_to_this_host_is_refused(world, capsys):
 def test_warning_does_not_fail_exit(world):
     # linger is not enabled under RecordingRunner: a warning row, exit stays 0
     assert cli(world, "plan") == 0
+
+
+def test_check_healthy_standby_exits_0(world, capsys):
+    """Writer port and unpublished container port are not probed; healthy stubs give exit 0."""
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    tls_port = s.getsockname()[1]
+    txt = world["cfg"].read_text().replace("59443", str(tls_port))
+    wport, cport = free_port(), free_port()
+    txt = txt.replace('command = "python3 surface.py"', f'command = "python3 surface.py"\nport = {wport}')
+    txt = txt.replace('command = "serve"', f'command = "serve"\nport = {cport}')
+    world["cfg"].write_text(txt)
+    try:
+        cli(world, "apply", runner=RecordingRunner(responses=ACTIVE))
+        capsys.readouterr()
+        r = RecordingRunner(responses={**ACTIVE, ("docker-compose", "-p"): subprocess.CompletedProcess(
+            [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
+        assert cli(world, "check", runner=r) == 0
+    finally:
+        s.close()
+    out = capsys.readouterr().out
+    assert str(wport) not in out and str(cport) not in out
