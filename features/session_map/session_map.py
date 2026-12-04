@@ -303,8 +303,11 @@ def items_fingerprint(items: list[Item]) -> str:
 
 
 def inbox_line(item: Item, now: datetime) -> str:
+    """One inbox entry: "- [YYYY-MM-DD HH:MM] text", the bracketed form of the
+    marlin-adr-056 inbox contract. Map items are single lines already; any
+    stray line break is flattened so an entry can never span two lines."""
     text = re.sub(r"[\r\n]+", " ", item.text)
-    return f"- {now.strftime(TIME_FMT)} — [map {item.map_id}] {text}\n"
+    return f"- [{now.strftime(TIME_FMT)}] [map {item.map_id}] {text}\n"
 
 
 def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int],
