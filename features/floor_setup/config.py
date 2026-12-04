@@ -5,6 +5,7 @@ Every error is a ConfigError whose message names the section and key.
 """
 from __future__ import annotations
 
+import re
 import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass
@@ -145,6 +146,17 @@ def _str_list(section: str, table: dict, key: str, default: Any = _MISSING) -> l
     return list(val)
 
 
+_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+
+
+def _name(section: str, table: dict, key: str = "name") -> str:
+    """A name that ends up in unit names and paths: no separators, no dots-only."""
+    val = _get(section, table, key, str)
+    if not _NAME_RE.match(val) or val in (".", ".."):
+        raise ConfigError(f"[{section}] key '{key}' = {val!r} must match [A-Za-z0-9_.-]+ and not be '.' or '..'")
+    return val
+
+
 def _path(raw: str, home: Path) -> Path:
     if raw == "~":
         return home
@@ -183,7 +195,7 @@ def _parse_repo(t: dict, home: Path) -> Repo:
         raise ConfigError(
             "[repo] key 'url' must not embed credentials; use token_secret instead")
     return Repo(
-        name=_get("repo", t, "name", str),
+        name=_name("repo", t),
         url=url,
         path=_path(_get("repo", t, "path", str), home),
         branch=_get("repo", t, "branch", str),
@@ -195,7 +207,7 @@ def _parse_repo(t: dict, home: Path) -> Repo:
 def _parse_operator(t: dict) -> Operator:
     _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret"})
     return Operator(
-        name=_get("operator", t, "name", str),
+        name=_name("operator", t),
         tls_port=_port("operator", t, "tls_port"),
         upstream=_get("operator", t, "upstream", str),
         htpasswd_secret=_get("operator", t, "htpasswd_secret", str),
@@ -232,12 +244,15 @@ def _parse_service(t: dict) -> Service:
         container = _parse_container(_get("service", t, "container", dict))
     if kind == "container" and container is None:
         raise ConfigError("[service] table 'container' is required when kind = \"container\"")
+    workdir = _get("service", t, "workdir", str, ".")
+    if ".." in Path(workdir).parts:
+        raise ConfigError("[service] key 'workdir' must not contain '..' components")
     return Service(
-        name=_get("service", t, "name", str),
+        name=_name("service", t),
         cls=_choice("service", t, "class", ("writer", "standby")),
         kind=kind,
         repo=_get("service", t, "repo", str, None),
-        workdir=_get("service", t, "workdir", str, "."),
+        workdir=workdir,
         command=_get("service", t, "command", str),
         schedule=schedule,
         venv=_get("service", t, "venv", bool, False),
@@ -314,7 +329,7 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     inst = _single(raw, "instance", True)
     _check_keys("instance", inst, {"name", "host_name", "host_ip"})
     instance = Instance(
-        name=_get("instance", inst, "name", str),
+        name=_name("instance", inst),
         host_name=_get("instance", inst, "host_name", str),
         host_ip=_get("instance", inst, "host_ip", str),
     )
@@ -322,7 +337,7 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     secrets: dict[str, Secret] = {}
     for t in _tables(raw, "secret", required=False):
         _check_keys("secret", t, {"name", "path"})
-        name = _get("secret", t, "name", str)
+        name = _name("secret", t)
         if name in secrets:
             raise ConfigError(f"[secret] duplicate name '{name}'")
         secrets[name] = Secret(name, _path(_get("secret", t, "path", str), home))

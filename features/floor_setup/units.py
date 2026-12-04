@@ -11,10 +11,12 @@ state object created per unit_steps() call.
 """
 from __future__ import annotations
 
+import re
 import shlex
 from pathlib import Path
 from string import Template
 
+from features.floor_setup import preflight
 from features.floor_setup.config import Config, Service
 from features.floor_setup.core import Ctx, Result
 from features.floor_setup.state import read_role, write_role
@@ -52,10 +54,25 @@ def _q(arg: str) -> str:
     return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+class InvalidField(ValueError):
+    pass
+
+
+def _clean(field: str, value: str) -> str:
+    """Reject control characters (incl. newlines) before they reach a unit file."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise InvalidField(f"invalid character in {field}")
+    return value
+
+
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 def _exec_start(ctx: Ctx, s: Service) -> str:
+    _clean("command", s.command)
     argv = shlex.split(s.command)
     if not argv:
-        raise ValueError("empty command")
+        raise InvalidField("invalid character in command")
     if s.venv and s.repo and argv[0] in PYTHONS:
         argv[0] = str(venv_python(ctx, s.repo))
     return " ".join(_q(a) for a in argv)
@@ -65,35 +82,41 @@ def _render(ctx: Ctx, s: Service) -> dict[str, str]:
     cfg = ctx.cfg
     repo = next((r for r in cfg.repos if r.name == s.repo), None)
     workdir = (repo.path / s.workdir) if repo else ctx.home
+    _clean("workdir", str(workdir))
+    schedule = _clean("schedule", s.schedule or "daily")
     env_lines = []
     for k, v in sorted(s.env.items()):
-        if "\n" in k + v or '"' in v:
-            raise ValueError(f"env {k} has an unsupported character")
+        _clean("env key", k)
+        _clean("env value", v)
+        if not _ENV_KEY.match(k):
+            raise InvalidField("invalid character in env key")
+        v = v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         env_lines.append(f'Environment="{k}={v}"')
     if s.env_file_secret:
         sec = cfg.secrets.get(s.env_file_secret)
         if sec is None:
-            raise ValueError(f"unknown secret {s.env_file_secret}")
-        env_lines.append(f"EnvironmentFile={sec.path}")
+            raise InvalidField(f"unknown secret {s.env_file_secret}")
+        env_lines.append(f"EnvironmentFile={_clean('secret path', str(sec.path)).replace('%', '%%')}")
     timer = s.kind == "timer"
+    desc = _clean("description", f"LMF {cfg.instance.name} {s.name}")
     service = Template((TEMPLATES / "service.unit").read_text()).substitute(
-        description=f"LMF {cfg.instance.name} {s.name}",
+        description=desc,
         type_line="Type=oneshot" if timer else "Type=simple",
-        workdir=str(workdir), exec_start=_exec_start(ctx, s),
+        workdir=str(workdir).replace("%", "%%"), exec_start=_exec_start(ctx, s),
         env_lines="\n".join(env_lines),
         restart="no" if timer else "on-failure",
         install_block="" if timer else "\n[Install]\nWantedBy=default.target")
     out = {_base(cfg, s) + ".service": service}
     if timer:
         out[_base(cfg, s) + ".timer"] = Template((TEMPLATES / "timer.unit").read_text()).substitute(
-            description=f"LMF {cfg.instance.name} {s.name}",
-            schedule=s.schedule or "daily", service_unit=_base(cfg, s) + ".service")
+            description=desc, schedule=schedule, service_unit=_base(cfg, s) + ".service")
     return out
 
 
 class _Shared:
     def __init__(self):
-        self.changed = False
+        self.changed: set[str] = set()   # services whose own unit file changed (or would)
+        self.failed: set[str] = set()    # services whose unit could not be rendered
 
 
 class WriteUnitStep:
@@ -107,18 +130,19 @@ class WriteUnitStep:
         try:
             files = _render(ctx, self.s)
         except ValueError as e:
+            self.shared.failed.add(self.s.name)
             return Result(self.piece, f"failed ({e})")
         d = unit_dir(ctx.home)
         stale = [n for n, text in files.items()
                  if not (d / n).is_file() or (d / n).read_text() != text]
         if not stale:
             return Result(self.piece, "unchanged")
+        self.shared.changed.add(self.s.name)
         if not apply:
             return Result(self.piece, "would change: write " + ", ".join(stale))
         d.mkdir(parents=True, exist_ok=True)
         for n in stale:
             (d / n).write_text(files[n])
-        self.shared.changed = True
         return Result(self.piece, "installed")
 
     def plan(self, ctx: Ctx) -> Result:
@@ -135,6 +159,8 @@ class ReloadStep:
         self.shared = shared
 
     def plan(self, ctx: Ctx) -> Result:
+        if self.shared.changed:
+            return Result(self.piece, "would change: daemon-reload")
         return Result(self.piece, "unchanged")
 
     def apply(self, ctx: Ctx) -> Result:
@@ -151,37 +177,58 @@ def _is_active(ctx: Ctx, unit: str) -> bool:
     return r.returncode == 0 and r.stdout.strip() == "active"
 
 
+def _is_enabled(ctx: Ctx, unit: str) -> bool:
+    r = _systemctl(ctx, "is-enabled", unit)
+    return r.returncode == 0 and r.stdout.strip().startswith("enabled")
+
+
 class ActivateStep:
-    """Standby: enable --now. Writer: report only, never touch."""
+    """Standby: enable/start/restart. Writer: read-only probes, never touch."""
 
     def __init__(self, s: Service, blocked: set[str], shared: _Shared):
         self.s, self.blocked, self.shared = s, blocked, shared
         self.piece = f"service {s.name}"
 
     def _writer(self, ctx: Ctx) -> Result:
+        unit = _activate_unit(ctx.cfg, self.s)
+        active = _is_active(ctx, unit)
         if read_role(ctx.home) != "host":
+            if active or _is_enabled(ctx, unit):
+                return Result(self.piece, "failed (writer running but role is standby)")
             return Result(self.piece, "stopped (writer: host is elsewhere)")
-        if _is_active(ctx, _activate_unit(ctx.cfg, self.s)):
-            return Result(self.piece, "running")
-        return Result(self.piece, "stopped (writer: not started; use start-writers)")
+        if not active:
+            return Result(self.piece, "stopped (writer: host is elsewhere)")
+        if self.s.name in self.shared.changed:
+            return Result(self.piece, "warning (unit changed while running; stop-writers then start-writers to apply)")
+        return Result(self.piece, "running")
 
     def _go(self, ctx: Ctx, apply: bool) -> Result:
         if self.s.name in self.blocked:
             return Result(self.piece, "skipped (blocked by preflight)")
+        if self.s.name in self.shared.failed:
+            return Result(self.piece, "skipped (unit file invalid)")
         if self.s.cls == "writer":
             return self._writer(ctx)
         unit = _activate_unit(ctx.cfg, self.s)
         active = _is_active(ctx, unit)
-        if active and not self.shared.changed:
+        enabled = _is_enabled(ctx, unit)
+        own_changed = self.s.name in self.shared.changed
+        if active and enabled and not own_changed:
             return Result(self.piece, "running")
-        if not apply:
-            return Result(self.piece, f"would change: {'restart' if active else 'enable --now'} {unit}")
-        if active:
-            r = _systemctl(ctx, "restart", unit)
+        if not active:
+            cmds = [["enable", "--now", unit]]
         else:
-            r = _systemctl(ctx, "enable", "--now", unit)
-        if r.returncode != 0:
-            return Result(self.piece, f"failed (systemctl rc {r.returncode})")
+            cmds = []
+            if own_changed:
+                cmds.append(["restart", unit])
+            if not enabled:
+                cmds.append(["enable", unit])
+        if not apply:
+            return Result(self.piece, "would change: " + "; ".join(" ".join(c) for c in cmds))
+        for c in cmds:
+            r = _systemctl(ctx, *c)
+            if r.returncode != 0:
+                return Result(self.piece, f"failed (systemctl {c[0]} rc {r.returncode})")
         return Result(self.piece, "running")
 
     def plan(self, ctx: Ctx) -> Result:
@@ -209,23 +256,26 @@ def start_writers(ctx: Ctx, *, i_am_the_host: bool) -> list[Result]:
     c = ctx.cfg.commit
     if c is None or not (c.writes_committed and c.push_path_configured):
         return [Result("start-writers", "failed (refused: [commit] writes_committed and push_path_configured must both be true)")]
-    rows, ok = [], True
-    for s in _writers(ctx.cfg):
-        unit = _activate_unit(ctx.cfg, s)
-        piece = f"service {s.name}"
-        if not (unit_dir(ctx.home) / (_base(ctx.cfg, s) + ".service")).is_file():
-            rows.append(Result(piece, "failed (unit file missing; run apply first)"))
-            ok = False
-            continue
-        r = _systemctl(ctx, "enable", "--now", unit)
+    writers = _writers(ctx.cfg)
+    _, blocked = preflight.run(ctx)
+    bad = [w.name for w in writers if w.name in blocked]
+    if bad:
+        return [Result("start-writers", f"failed (refused: writer blocked by preflight: {', '.join(bad)})")]
+    for w in writers:
+        if not (unit_dir(ctx.home) / (_base(ctx.cfg, w) + ".service")).is_file():
+            return [Result(f"service {w.name}", "failed (unit file missing; run apply first)")]
+    started: list[Service] = []
+    for w in writers:
+        r = _systemctl(ctx, "enable", "--now", _activate_unit(ctx.cfg, w))
         if r.returncode != 0:
-            rows.append(Result(piece, f"failed (systemctl rc {r.returncode})"))
-            ok = False
-        else:
-            rows.append(Result(piece, "running"))
-    if ok:
-        write_role(ctx.home, "host")
-    return rows
+            for x in [*started, w]:
+                _systemctl(ctx, "disable", "--now", _activate_unit(ctx.cfg, x))
+            names = ", ".join(x.name for x in started) or "none"
+            return [Result(f"service {w.name}",
+                           f"failed (could not start {w.name}; rolled back: {names}; role stays standby)")]
+        started.append(w)
+    write_role(ctx.home, "host")
+    return [Result(f"service {w.name}", "running") for w in started]
 
 
 def stop_writers(ctx: Ctx) -> list[Result]:
@@ -260,5 +310,5 @@ def check_units(ctx: Ctx) -> list[Result]:
         elif s.cls == "writer":
             rows.append(Result(piece, "stopped (writer: host is elsewhere)"))
         else:
-            rows.append(Result(piece, "stopped"))
+            rows.append(Result(piece, "failed (standby not running)"))
     return rows

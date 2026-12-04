@@ -89,3 +89,14 @@ def test_repo_url_with_credentials_rejected(tmp_path):
     with pytest.raises(ConfigError) as e:
         load_config(p)
     assert "[repo]" in str(e.value) and "url" in str(e.value)
+
+
+@pytest.mark.parametrize("old,new", [
+    ('name = "surfacing"', 'name = "../evil"'),
+    ('name = "surfacing"', 'name = "a\\nb"'),
+    ('name = "surfacing"', 'name = ".."'),
+])
+def test_unit_name_path_escape_rejected(tmp_path, old, new):
+    with pytest.raises(ConfigError) as e:
+        load_config(_variant(tmp_path, old, new))
+    assert "name" in str(e.value)
