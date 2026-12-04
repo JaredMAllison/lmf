@@ -1,0 +1,133 @@
+"""Preflight checks: toolchain, host health, secrets, ports.
+
+Returns result rows plus the set of service names that must be blocked
+(missing/bad secret, port taken). Never modifies anything: a secret with
+the wrong mode is reported, not chmodded.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import socket
+import sys
+
+from features.floor_setup.core import Ctx, Result
+
+MIN_DISK = 2 * 1024**3
+MIN_MEM_KB = 1 * 1024 * 1024
+
+
+def _tool_row(ctx: Ctx, piece: str, argv: list[str]) -> Result:
+    r = ctx.runner.run(argv)
+    if r.returncode != 0:
+        return Result(piece, f"failed ({argv[0]} not usable, rc {r.returncode})")
+    return Result(piece, "installed")
+
+
+def _mem_available_kb() -> int | None:
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return None
+
+
+def _port_free(port: int) -> bool:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("0.0.0.0", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        s.close()
+
+
+def _owned_by_floor(ctx: Ctx, svc) -> bool:
+    """True when the service's own unit/container is what holds its port."""
+    if svc.kind == "container":
+        r = ctx.runner.run(["podman", "ps", "--format", "{{.Names}}"])
+        return r.returncode == 0 and svc.name in r.stdout.split()
+    r = ctx.runner.run(["systemctl", "--user", "show", "-p", "MainPID", f"{svc.name}.service"])
+    if r.returncode != 0:
+        return False
+    pid = r.stdout.strip().partition("=")[2]
+    return pid.isdigit() and int(pid) > 0
+
+
+def run(ctx: Ctx) -> tuple[list[Result], set[str]]:
+    rows: list[Result] = []
+    blocked: set[str] = set()
+
+    v = sys.version_info
+    if v >= (3, 11):
+        rows.append(Result("python", "installed", f"{v.major}.{v.minor}.{v.micro}"))
+    else:
+        rows.append(Result("python", f"failed (need 3.11+, have {v.major}.{v.minor})"))
+
+    rows.append(_tool_row(ctx, "git", ["git", "--version"]))
+    podman = _tool_row(ctx, "podman", ["podman", "--version"])
+    rows.append(podman)
+    compose = _tool_row(ctx, "docker-compose", ["docker-compose", "--version"])
+    if compose.state != "installed":
+        alt = ctx.runner.run(["podman", "compose", "--version"])
+        compose = (Result("compose", "installed", "podman compose") if alt.returncode == 0
+                   else Result("compose", compose.state))
+    else:
+        compose = Result("compose", "installed", "docker-compose")
+    rows.append(compose)
+    rows.append(_tool_row(ctx, "openssl", ["openssl", "version"]))
+    rows.append(_tool_row(ctx, "systemctl --user", ["systemctl", "--user", "--version"]))
+
+    user = os.environ.get("USER", "")
+    linger = ctx.runner.run(["loginctl", "show-user", user, "-p", "Linger"])
+    if "Linger=yes" not in linger.stdout:
+        rows.append(Result("linger", "failed (warn: linger not enabled)"))
+    else:
+        rows.append(Result("linger", "installed"))
+
+    free = shutil.disk_usage(ctx.home).free
+    if free < MIN_DISK:
+        rows.append(Result("disk", "failed (warn: under 2 GiB free)"))
+    else:
+        rows.append(Result("disk", "installed"))
+    mem = _mem_available_kb()
+    if mem is not None and mem < MIN_MEM_KB:
+        rows.append(Result("memory", "failed (warn: under 1 GiB available)"))
+    else:
+        rows.append(Result("memory", "installed"))
+
+    masked = ctx.runner.run(["systemctl", "is-enabled", "sleep.target", "suspend.target"])
+    if masked.stdout.split() != ["masked", "masked"]:
+        rows.append(Result("sleep-masked", "failed (warn: sleep/suspend targets not masked)"))
+    else:
+        rows.append(Result("sleep-masked", "installed"))
+
+    # Secrets: present and mode 600, checked once per name.
+    secret_state: dict[str, str | None] = {}
+    for name, sec in ctx.cfg.secrets.items():
+        if not sec.path.exists():
+            secret_state[name] = f"skipped (missing secret {name})"
+        else:
+            mode = sec.path.stat().st_mode & 0o777
+            secret_state[name] = (None if mode == 0o600
+                                  else f"skipped (secret {name} mode {mode:o}, need 600)")
+
+    for svc in ctx.cfg.services:
+        needed = list(svc.secrets)
+        if svc.env_file_secret:
+            needed.append(svc.env_file_secret)
+        for name in needed:
+            msg = secret_state.get(name)
+            if msg:
+                rows.append(Result(svc.name, msg))
+                blocked.add(svc.name)
+                break
+        # Port is checked independently so both reasons are visible.
+        if svc.port is not None and not _port_free(svc.port) and not _owned_by_floor(ctx, svc):
+            rows.append(Result(svc.name, f"skipped (port {svc.port} in use)"))
+            blocked.add(svc.name)
+
+    return rows, blocked
