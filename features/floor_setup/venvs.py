@@ -15,6 +15,7 @@ from features.floor_setup.config import Config
 from features.floor_setup.core import Ctx, Result
 
 STAMP = ".lmf-req.sha256"
+OK_MARKER = ".lmf-venv-ok"  # written only after venv.create (incl. ensurepip) succeeds
 
 
 def venv_dir(ctx: Ctx, repo_name: str) -> Path:
@@ -41,7 +42,7 @@ class VenvStep:
         req = repo.path / "requirements.txt"
         digest = hashlib.sha256(req.read_bytes()).hexdigest() if req.is_file() else None
         stamp = vdir / STAMP
-        need_venv = not py.exists()
+        need_venv = not py.exists() or not (vdir / OK_MARKER).is_file()
         need_pip = digest is not None and (
             need_venv or not stamp.is_file() or stamp.read_text().strip() != digest
         )
@@ -56,7 +57,8 @@ class VenvStep:
         if need_venv:
             vdir.parent.mkdir(parents=True, exist_ok=True)
             try:
-                venv.create(vdir, with_pip=True)
+                venv.create(vdir, with_pip=True, clear=vdir.exists())
+                (vdir / OK_MARKER).write_text("ok\n")
             except Exception as e:  # ensurepip missing, disk, perms
                 return Result(self.piece, f"failed (create venv: {str(e)[:200]})")
         if need_pip:

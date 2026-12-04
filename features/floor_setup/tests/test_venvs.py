@@ -84,3 +84,16 @@ def test_no_requirements_creates_venv_without_pip(world):
     assert step(world).apply(ctx).state == "installed"
     assert ctx.runner.calls == []
     assert step(world).apply(ctx).state == "unchanged"
+
+
+def test_half_created_venv_is_recreated(world):
+    ctx = world["ctx"]
+    py = venvs.venv_python(ctx, "app")
+    py.parent.mkdir(parents=True)
+    py.write_text("")  # interpreter exists, but no completion marker
+    assert step(world).plan(ctx).state == "would change: create venv + install requirements"
+    assert step(world).apply(ctx).state == "installed"
+    assert (venvs.venv_dir(ctx, "app") / venvs.OK_MARKER).is_file()
+    assert (venvs.venv_dir(ctx, "app") / "pyvenv.cfg").is_file()
+    ctx.runner.calls.clear()
+    assert step(world).apply(ctx).state == "unchanged"
