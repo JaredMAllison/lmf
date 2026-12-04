@@ -176,3 +176,22 @@ def test_compose_env_points_at_podman_socket(tmp_path, monkeypatch):
     ctx.runner.__class__ = R
     run_all(ctx)
     assert seen["env"]["DOCKER_HOST"] == "unix:///run/user/4242/podman/podman.sock"
+
+
+def test_container_secrets_env_file_and_env(tmp_path):
+    svc = Service("web", "standby", "container", None, ".", "", None, False, {"MODE": "x"},
+                  "envf", ["tok"], None, ContainerSpec("app", "Dockerfile", 8080, []))
+    ctx = make(tmp_path, [svc])
+    sec = tmp_path / "sec"
+    (sec / "tok").write_text("SENTINEL-TOKEN-1\n")
+    (sec / "envf").write_text("KEY=SENTINEL-ENV-2\n")
+    ctx.cfg.secrets["tok"] = Secret("tok", sec / "tok")
+    ctx.cfg.secrets["envf"] = Secret("envf", sec / "envf")
+    run_all(ctx)
+    text = compose(tmp_path)
+    web = yaml.safe_load(text)["services"]["web"]
+    assert f"{sec}/tok:/run/secrets/tok:ro" in web["volumes"]
+    assert web["env_file"] == [f"{sec}/envf"]
+    assert web["environment"] == {"MODE": "x"}
+    assert "SENTINEL" not in text
+    assert "SENTINEL" not in "".join(map(str, ctx.runner.calls))

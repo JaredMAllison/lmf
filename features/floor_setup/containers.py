@@ -117,9 +117,14 @@ def _render_nginx(ctx: Ctx, op: Operator) -> str:
         upstream=host, port=port)
 
 
-def _service_block(name: str, image: str, volumes: list[str], ports: list[str]) -> str:
+def _service_block(name: str, image: str, volumes: list[str], ports: list[str],
+                   env_files: list[str] = (), env: dict[str, str] | None = None) -> str:
     lines = [f"  {name}:", f"    image: {_q(image)}", "    restart: unless-stopped",
              "    extra_hosts:", f"      - {_q(HOST_ALIAS)}"]
+    if env_files:
+        lines += ["    env_file:"] + [f"      - {_q(f)}" for f in env_files]
+    if env:
+        lines += ["    environment:"] + [f"      {_q(k)}: {_q(v)}" for k, v in sorted(env.items())]
     if ports:
         lines += ["    ports:"] + [f"      - {_q(p)}" for p in ports]
     if volumes:
@@ -134,7 +139,17 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
         if s.cls != "standby" or s.name in sh.out or s.name not in sh.refs:
             continue
         vols = [_expand(ctx, v) for v in s.container.volumes]
-        blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, []))
+        for name in s.secrets:
+            if not _SAFE_NAME.match(name):
+                raise ValueError(f"invalid secret name {name}")
+            vols.append(_mount(cfg.secrets[name].path, f"/run/secrets/{name}"))
+        env_files = []
+        if s.env_file_secret:
+            p = str(cfg.secrets[s.env_file_secret].path)
+            _q(p)
+            env_files.append(p)
+        blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, [],
+                                     env_files, s.env))
         names.append(s.name)
     crt, key = server_cert_paths(ctx)
     for op in cfg.operators:
