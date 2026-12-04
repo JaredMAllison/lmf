@@ -54,8 +54,7 @@ def test_port_in_use_blocks_service(tmp_path):
     finally:
         s.close()
     assert "webhook" in blocked
-    row = _row(rows, "webhook")
-    assert str(port) in row.state
+    assert any(r.piece == "webhook" and str(port) in r.state for r in rows)
 
 
 def test_port_held_by_own_unit_is_not_in_use(tmp_path):
