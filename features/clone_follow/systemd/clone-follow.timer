@@ -1,0 +1,11 @@
+# User timer. Copy next to clone-follow.service in ~/.config/systemd/user/.
+[Unit]
+Description=Keep the authoring clone's main in step, every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Unit=clone-follow.service
+
+[Install]
+WantedBy=timers.target

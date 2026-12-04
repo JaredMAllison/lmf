@@ -1,0 +1,12 @@
+# User unit. Copy to ~/.config/systemd/user/ and replace the two placeholders:
+#   <lmf>    the LMF repository (any checkout: the code is read from its `main` with git show,
+#            so a checkout sitting on a feature branch never changes what runs)
+#   <clone>  the authoring clone to keep in step (absolute path)
+# Exit 1 means diverged: the unit shows failed on purpose, and a person must reconcile.
+[Unit]
+Description=Fast-forward the authoring clone's main from the shared remote (clone_follow)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'git -C <lmf> show main:features/clone_follow/clone_follow.py | python3 -I - --clone <clone>'
