@@ -41,12 +41,13 @@ def read_stamp(home: Path) -> dict:
     try:
         data = json.loads(p.read_text())
     except (OSError, ValueError):
-        return {"built": {}, "up": ""}
+        return {"built": {}, "up": "", "fronts": {}}
     if not isinstance(data, dict):
-        return {"built": {}, "up": ""}
+        return {"built": {}, "up": "", "fronts": {}}
     built = data.get("built")
     return {"built": built if isinstance(built, dict) else {},
-            "up": data.get("up") if isinstance(data.get("up"), str) else ""}
+            "up": data.get("up") if isinstance(data.get("up"), str) else "",
+            "fronts": data.get("fronts") if isinstance(data.get("fronts"), dict) else {}}
 
 
 def write_stamp(home: Path, stamp: dict) -> None:

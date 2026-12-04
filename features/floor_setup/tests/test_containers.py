@@ -195,3 +195,47 @@ def test_container_secrets_env_file_and_env(tmp_path):
     assert web["environment"] == {"MODE": "x"}
     assert "SENTINEL" not in text
     assert "SENTINEL" not in "".join(map(str, ctx.runner.calls))
+
+
+def test_nginx_main_conf_runs_workers_as_root_and_is_mounted(tmp_path):
+    ctx = make(tmp_path, [csvc("web")], [Operator("alice", 9443, "web", "htp"),
+                                          Operator("bob", 9444, "web", "htp")])
+    run_all(ctx)
+    main = (tmp_path / ".config/lmf/nginx/nginx.conf").read_text()
+    assert "user root;" in main
+    assert "include /etc/nginx/conf.d/*.conf;" in main
+    doc = yaml.safe_load(compose(tmp_path))["services"]
+    for n in ("nginx-alice", "nginx-bob"):
+        assert f"{tmp_path}/.config/lmf/nginx/nginx.conf:/etc/nginx/nginx.conf:ro" in doc[n]["volumes"]
+        assert any(v.endswith("/etc/nginx/conf.d/default.conf:ro") for v in doc[n]["volumes"])
+
+
+def _recreates(ctx):
+    return [c for c in ctx.runner.calls if c[0] == "docker-compose" and "--force-recreate" in c]
+
+
+def test_front_recreated_on_conf_or_cert_change_then_idempotent(tmp_path):
+    ctx = make(tmp_path)
+    run_all(ctx)
+    assert not _recreates(ctx)
+    # upstream port change alters only the nginx conf, not the compose text
+    old = ctx.cfg.services[0]
+    ctx.cfg.services[0] = Service(old.name, old.cls, old.kind, None, ".", "", None, False, {},
+                                  None, [], None, ContainerSpec("app", "Dockerfile", 9090, old.container.volumes))
+    ctx.runner.calls.clear()
+    run_all(ctx)
+    rc = _recreates(ctx)
+    assert len(rc) == 1 and rc[0][-1] == "nginx-alice"
+    ctx.runner.calls.clear()
+    run_all(ctx)
+    assert ctx.runner.mutating_calls() == []
+    # cert reissue
+    crt = tmp_path / ".config/lmf/tls/server.crt"
+    crt.parent.mkdir(parents=True)
+    crt.write_text("new cert")
+    ctx.runner.calls.clear()
+    run_all(ctx)
+    assert len(_recreates(ctx)) == 1
+    ctx.runner.calls.clear()
+    run_all(ctx)
+    assert ctx.runner.mutating_calls() == []
