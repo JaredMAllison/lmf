@@ -1,0 +1,11 @@
+# Managed by lmf floor_setup. Edits are overwritten by apply.
+[Unit]
+Description=$description (timer)
+
+[Timer]
+OnCalendar=$schedule
+Persistent=true
+Unit=$service_unit
+
+[Install]
+WantedBy=timers.target
