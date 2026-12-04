@@ -88,4 +88,4 @@ def test_items_and_sweep_end_to_end(tmp_path):
     inbox = tmp_path / "Inbox.md"
     rc, out = run(maps, "sweep", "--inbox", str(inbox), "--skip", "1", "--expect", fp)
     assert rc == 0 and out.strip() == "swept 1 lines, closed 1 maps"
-    assert inbox.read_text() == "- 2026-01-02 09:00 — [map 2026-01-02-01] second\n"
+    assert inbox.read_text() == "- [2026-01-02 09:00] [map 2026-01-02-01] second\n"

@@ -27,8 +27,8 @@ def test_sweep_writes_items_and_closes(tmp_path):
     assert sweep(maps, inbox, NIGHT, skip=set()) == 2
     assert inbox.read_text() == (
         "- old\n"
-        "- 2026-01-02 22:00 — [map 2026-01-02-01] A (waits: x)\n"
-        "- 2026-01-02 22:00 — [map 2026-01-02-01] B\n"
+        "- [2026-01-02 22:00] [map 2026-01-02-01] A (waits: x)\n"
+        "- [2026-01-02 22:00] [map 2026-01-02-01] B\n"
     )
     assert list_open(maps) == []
 
@@ -59,7 +59,7 @@ def test_inbox_without_trailing_newline(tmp_path):
     inbox = tmp_path / "Inbox.md"
     inbox.write_text("- old")
     sweep(maps, inbox, NIGHT, skip=set())
-    assert inbox.read_text().startswith("- old\n- 2026-01-02 22:00 — [map 2026-01-02-01] A\n")
+    assert inbox.read_text().startswith("- old\n- [2026-01-02 22:00] [map 2026-01-02-01] A\n")
 
 
 def test_open_items_order_oldest_map_first(tmp_path):
@@ -71,4 +71,4 @@ def test_open_items_order_oldest_map_first(tmp_path):
 
 def test_inbox_line_flattens_newlines():
     line = inbox_line(Item("2026-01-02-01", "Open", "a\r\nb"), NIGHT)
-    assert line == "- 2026-01-02 22:00 — [map 2026-01-02-01] a b\n"
+    assert line == "- [2026-01-02 22:00] [map 2026-01-02-01] a b\n"
