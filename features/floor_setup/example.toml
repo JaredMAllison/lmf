@@ -72,7 +72,9 @@ command = "serve"
 build_repo = "cockpit"         # repo to build the image from
 dockerfile = "Dockerfile"      # path within build_repo
 internal_port = 8080           # port inside the container (>= 1024)
-volumes = ["~/vault:/vault:ro"]  # optional volume mounts
+volumes = ["~/vault:/vault:ro"]  # optional volume mounts. A source that is not a path ("models:/models")
+#                              # is a named volume, declared for you. A missing host folder under ~ is
+#                              # created empty (mode 700); rootless Podman will not mount a missing one
 # context = "app"              # optional: subdirectory of build_repo used as the build context
 #                              # (dockerfile is then relative to it; default is the repo root)
 # user = "0:0"                 # optional: compose `user:` as uid[:gid] or a name. Under rootless

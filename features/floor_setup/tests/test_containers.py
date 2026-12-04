@@ -457,3 +457,46 @@ def test_changing_context_or_dockerfile_rebuilds_same_commit(tmp_path):
     ctx.cfg = replace(ctx.cfg, services=[_bind(None, context="sub", dockerfile="Other")])
     assert run_all(ctx)["container web"].state == "installed"
     assert run_all(ctx)["container web"].state == "unchanged"
+
+
+# ---- deck trial: named volumes and missing bind sources ---------------------
+
+def test_named_volume_is_declared_at_top_level(tmp_path):
+    """Compose rejects a service that uses a named volume nobody declared."""
+    ctx = make(tmp_path, [csvc("web", volumes=["~/data:/data", "models:/models"])])
+    rows = run_all(ctx)
+    doc = yaml.safe_load(compose(tmp_path))
+    assert doc["volumes"] == {"models": {}}
+    assert "models:/models" in doc["services"]["web"]["volumes"]
+    assert rows["containers up"].state.startswith(("installed", "running", "unchanged"))
+
+
+def test_no_volumes_section_without_named_volumes(tmp_path):
+    ctx = make(tmp_path)
+    run_all(ctx)
+    assert "volumes" not in yaml.safe_load(compose(tmp_path))
+
+
+def test_invalid_named_volume_fails_the_compose_row(tmp_path):
+    ctx = make(tmp_path, [csvc("web", volumes=["bad name:/m"])])
+    rows = run_all(ctx)
+    assert rows["compose"].state.startswith("failed (invalid volume name")
+
+
+def test_missing_bind_source_under_home_is_created_owner_only(tmp_path):
+    """Rootless Podman refuses a bind mount whose source folder is missing."""
+    ctx = make(tmp_path, [csvc("web", volumes=["~/new/data:/data"])])
+    plan_rows = run_all(ctx, apply=False)
+    assert plan_rows["compose"].state == f"would change: create {tmp_path / 'new/data'}"
+    assert not (tmp_path / "new").exists()           # plan changes nothing
+    run_all(ctx)
+    d = tmp_path / "new/data"
+    assert d.is_dir() and (d.stat().st_mode & 0o777) == 0o700
+
+
+def test_missing_bind_source_outside_home_fails_not_created(tmp_path):
+    outside = tmp_path.parent / f"{tmp_path.name}-outside" / "data"
+    ctx = make(tmp_path, [csvc("web", volumes=[f"{outside}:/data"])])
+    rows = run_all(ctx)
+    assert rows["compose"].state == f"failed (bind mount source missing: {outside})"
+    assert not outside.exists()
