@@ -229,3 +229,19 @@ def test_plan_reports_pending_restart(tmp_path):
     assert states["systemd daemon-reload"] == "would change: daemon-reload"
     assert states["service web"].startswith("would change: restart")
     assert states["service other"] == "running"
+
+
+def test_inactive_writer_on_host_is_failed(tmp_path):
+    ctx = make(tmp_path, [svc("hook", "writer")])
+    write_role(tmp_path, "host")
+    assert apply_all(ctx)[-1].state == "failed (writer not running but role is host)"
+
+
+def test_rollback_reports_stuck_disable_and_stops_timer_service(tmp_path):
+    ctx = make(tmp_path, [svc("a", "writer", kind="timer", schedule="daily"), svc("b", "writer")], responses={
+        ("systemctl", "--user", "enable", "--now", "lmf-t-b.service"): CP(rc=1),
+        ("systemctl", "--user", "disable", "--now", "lmf-t-a.timer"): CP(rc=1)})
+    apply_all(ctx)
+    rows = units.start_writers(ctx, i_am_the_host=True)
+    assert "COULD NOT roll back: a" in rows[0].state
+    assert ["stop", "lmf-t-a.service"] in sysargs(ctx)

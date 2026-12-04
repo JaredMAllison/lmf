@@ -152,7 +152,7 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 def _name(section: str, table: dict, key: str = "name") -> str:
     """A name that ends up in unit names and paths: no separators, no dots-only."""
     val = _get(section, table, key, str)
-    if not _NAME_RE.match(val) or val in (".", ".."):
+    if not _NAME_RE.fullmatch(val) or val in (".", ".."):
         raise ConfigError(f"[{section}] key '{key}' = {val!r} must match [A-Za-z0-9_.-]+ and not be '.' or '..'")
     return val
 

@@ -197,7 +197,7 @@ class ActivateStep:
                 return Result(self.piece, "failed (writer running but role is standby)")
             return Result(self.piece, "stopped (writer: host is elsewhere)")
         if not active:
-            return Result(self.piece, "stopped (writer: host is elsewhere)")
+            return Result(self.piece, "failed (writer not running but role is host)")
         if self.s.name in self.shared.changed:
             return Result(self.piece, "warning (unit changed while running; stop-writers then start-writers to apply)")
         return Result(self.piece, "running")
@@ -268,11 +268,16 @@ def start_writers(ctx: Ctx, *, i_am_the_host: bool) -> list[Result]:
     for w in writers:
         r = _systemctl(ctx, "enable", "--now", _activate_unit(ctx.cfg, w))
         if r.returncode != 0:
+            stuck = []
             for x in [*started, w]:
-                _systemctl(ctx, "disable", "--now", _activate_unit(ctx.cfg, x))
+                if _systemctl(ctx, "disable", "--now", _activate_unit(ctx.cfg, x)).returncode != 0:
+                    stuck.append(x.name)
+                if x.kind == "timer":
+                    _systemctl(ctx, "stop", _base(ctx.cfg, x) + ".service")
             names = ", ".join(x.name for x in started) or "none"
+            tail = f"; COULD NOT roll back: {', '.join(stuck)}" if stuck else ""
             return [Result(f"service {w.name}",
-                           f"failed (could not start {w.name}; rolled back: {names}; role stays standby)")]
+                           f"failed (could not start {w.name}; rolled back: {names}{tail}; role stays standby)")]
         started.append(w)
     write_role(ctx.home, "host")
     return [Result(f"service {w.name}", "running") for w in started]
