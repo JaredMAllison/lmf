@@ -1,0 +1,334 @@
+"""Container services and the nginx TLS front, rootless via Podman.
+
+Images are built only from a committed ref: the branch is exported with
+`git archive` into a scratch directory, so uncommitted edits never reach an
+image. A dirty build repo is skipped, not built. Writer-class containers are
+refused outright (apply never starts a writer). Each operator gets one nginx
+front (TLS + basic auth) with the htpasswd file and certs mounted read-only,
+so no secret ever appears in a command argument, environment line or report.
+
+Step order: build each image, write compose.yml, write each nginx conf, then
+one `up -d` naming the included services explicitly. A stamp of built commits
+and the last `up` digest makes a second identical apply issue no build or up.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import tarfile
+import tempfile
+from pathlib import Path
+from string import Template
+
+from features.floor_setup.config import Config, Operator, Service
+from features.floor_setup.core import Ctx, Result
+from features.floor_setup.state import read_stamp, write_stamp
+from features.floor_setup.tls import server_cert_paths
+
+TEMPLATES = Path(__file__).parent / "templates"
+NGINX_IMAGE = "docker.io/library/nginx:1.27-alpine"
+HOST_ALIAS = "host.containers.internal:host-gateway"
+_SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+WRITER_MSG = "failed (writer containers not supported; use kind unit or timer)"
+
+
+def project(cfg: Config) -> str:
+    return f"lmf-{cfg.instance.name}"
+
+
+def compose_path(ctx: Ctx) -> Path:
+    return ctx.home / ".config" / "lmf" / "compose" / "compose.yml"
+
+
+def nginx_conf_path(ctx: Ctx, op: Operator) -> Path:
+    return ctx.home / ".config" / "lmf" / "nginx" / f"{op.name}.conf"
+
+
+def _q(value: str) -> str:
+    """YAML double-quoted scalar (JSON strings are valid YAML)."""
+    if any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("invalid character in value")
+    return json.dumps(value)
+
+
+def _expand(ctx: Ctx, vol: str) -> str:
+    return str(ctx.home / vol[2:]) if vol.startswith("~/") else vol
+
+
+def _mount(path: Path, dest: str) -> str:
+    p = str(path)
+    if ":" in p:
+        raise ValueError("invalid character in mount path")
+    return f"{p}:{dest}:ro"
+
+
+def _env(ctx: Ctx) -> dict:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return {**os.environ, "DOCKER_HOST": f"unix://{runtime}/podman/podman.sock"}
+
+
+def _image(cfg: Config, s: Service, commit: str) -> str:
+    return f"localhost/{project(cfg)}-{s.name}:{commit[:12]}"
+
+
+def _container_services(cfg: Config) -> list[Service]:
+    return [s for s in cfg.services if s.kind == "container"]
+
+
+class _Shared:
+    def __init__(self):
+        self.refs: dict[str, str] = {}      # service -> commit its image is (or will be) built from
+        self.out: set[str] = set()          # services left out of compose/up (blocked, failed, skipped)
+        self.compose_text: str = ""
+        self.up_names: list[str] = []
+        self.up_digest: str = ""
+        self.changed_built = False
+
+
+def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
+    up = next((s for s in ctx.cfg.services if s.name == op.upstream), None)
+    if up is None:
+        return f"skipped (unknown upstream {op.upstream})"
+    if up.kind == "container":
+        if up.name in sh.out or up.name not in sh.refs:
+            return f"skipped (upstream {op.upstream} unavailable)"
+    elif up.port is None:
+        return f"skipped (upstream {op.upstream} has no port)"
+    sec = ctx.cfg.secrets.get(op.htpasswd_secret)
+    if sec is None or not sec.path.is_file():
+        return f"skipped (missing secret {op.htpasswd_secret})"
+    return None
+
+
+def _render_nginx(ctx: Ctx, op: Operator) -> str:
+    cfg = ctx.cfg
+    up = next(s for s in cfg.services if s.name == op.upstream)
+    if not _SAFE_NAME.match(op.upstream):
+        raise ValueError("invalid upstream name")
+    if up.kind == "container":
+        host, port = up.name, up.container.internal_port
+    else:
+        host, port = "host.containers.internal", up.port
+    return Template((TEMPLATES / "nginx" / "operator.conf.tmpl").read_text()).substitute(
+        operator=op.name, server_name=cfg.instance.host_name,
+        upstream=host, port=port)
+
+
+def _service_block(name: str, image: str, volumes: list[str], ports: list[str]) -> str:
+    lines = [f"  {name}:", f"    image: {_q(image)}", "    restart: unless-stopped",
+             "    extra_hosts:", f"      - {_q(HOST_ALIAS)}"]
+    if ports:
+        lines += ["    ports:"] + [f"      - {_q(p)}" for p in ports]
+    if volumes:
+        lines += ["    volumes:"] + [f"      - {_q(v)}" for v in volumes]
+    return "\n".join(lines)
+
+
+def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
+    cfg = ctx.cfg
+    blocks, names = [], []
+    for s in _container_services(cfg):
+        if s.cls != "standby" or s.name in sh.out or s.name not in sh.refs:
+            continue
+        vols = [_expand(ctx, v) for v in s.container.volumes]
+        blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, []))
+        names.append(s.name)
+    crt, key = server_cert_paths(ctx)
+    for op in cfg.operators:
+        if _front_skip(ctx, sh, op):
+            continue
+        vols = [_mount(nginx_conf_path(ctx, op), "/etc/nginx/conf.d/default.conf"),
+                _mount(cfg.secrets[op.htpasswd_secret].path, "/etc/nginx/htpasswd"),
+                _mount(crt, "/etc/nginx/tls/server.crt"),
+                _mount(key, "/etc/nginx/tls/server.key")]
+        n = f"nginx-{op.name}"
+        blocks.append(_service_block(n, NGINX_IMAGE, vols, [f"{op.tls_port}:8443"]))
+        names.append(n)
+    text = Template((TEMPLATES / "compose" / "compose.yml.tmpl").read_text()).substitute(
+        project=_q(project(cfg)), services="\n".join(blocks) if blocks else "  {}")
+    if not blocks:
+        text = text.replace("services:\n  {}", "services: {}")
+    return text, names
+
+
+def _git(ctx: Ctx, repo: Path, *args: str):
+    return ctx.runner.run(["git", "-C", str(repo), *args])
+
+
+class BuildStep:
+    def __init__(self, s: Service, blocked: set[str], sh: _Shared):
+        self.s, self.blocked, self.sh = s, blocked, sh
+        self.piece = f"container {s.name}"
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        s, sh = self.s, self.sh
+        if s.cls == "writer":
+            sh.out.add(s.name)
+            return Result(self.piece, WRITER_MSG)
+        if s.name in self.blocked:
+            sh.out.add(s.name)
+            return Result(self.piece, "skipped (blocked by preflight)")
+        repo = next((r for r in ctx.cfg.repos if r.name == s.container.build_repo), None)
+        if repo is None or not repo.path.is_dir():
+            sh.out.add(s.name)
+            return Result(self.piece, f"failed (build repo {s.container.build_repo} not cloned)")
+        head = _git(ctx, repo.path, "rev-parse", "--verify", f"refs/heads/{repo.branch}^{{commit}}")
+        if head.returncode != 0:
+            sh.out.add(s.name)
+            return Result(self.piece, f"failed (branch {repo.branch} not found)")
+        commit = head.stdout.strip()
+        stamp = read_stamp(ctx.home)
+        if stamp["built"].get(s.name) == commit:
+            sh.refs[s.name] = commit
+            return Result(self.piece, "unchanged")
+        if _git(ctx, repo.path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
+            # A previously built image can still be run; otherwise leave it out.
+            old = stamp["built"].get(s.name)
+            if old:
+                sh.refs[s.name] = old
+            else:
+                sh.out.add(s.name)
+            return Result(self.piece, "skipped (dirty tree)")
+        sh.refs[s.name] = commit
+        sh.changed_built = True
+        if not apply:
+            return Result(self.piece, f"would change: build from {repo.branch} at {commit[:12]}")
+        r = self._build(ctx, repo, commit)
+        if r is not None:
+            sh.refs.pop(s.name, None)
+            sh.out.add(s.name)
+            return r
+        stamp["built"][s.name] = commit
+        write_stamp(ctx.home, stamp)
+        return Result(self.piece, "installed", f"built from {repo.branch} at {commit[:12]}")
+
+    def _build(self, ctx: Ctx, repo, commit: str) -> Result | None:
+        s = self.s
+        scratch = Path(tempfile.mkdtemp(prefix="lmf-build-"))
+        try:
+            tar = scratch / "context.tar"
+            ctxdir = scratch / "context"
+            a = _git(ctx, repo.path, "archive", "--format=tar", "-o", str(tar), repo.branch)
+            if a.returncode != 0:
+                return Result(self.piece, f"failed (git archive: {a.stderr.strip()[:200]})")
+            ctxdir.mkdir()
+            with tarfile.open(tar) as t:
+                if hasattr(tarfile, "data_filter"):
+                    t.extractall(ctxdir, filter="data")
+                else:  # pragma: no cover - old interpreters
+                    t.extractall(ctxdir)
+            dockerfile = (ctxdir / s.container.dockerfile).resolve()
+            if not dockerfile.is_relative_to(ctxdir.resolve()) or not dockerfile.is_file():
+                return Result(self.piece, f"failed (dockerfile {s.container.dockerfile} not in repo)")
+            b = ctx.runner.run(["podman", "build", "-t", _image(ctx.cfg, s, commit),
+                                "-f", str(dockerfile), str(ctxdir)], timeout=1800)
+            if b.returncode != 0:
+                tail = (b.stderr.strip().splitlines() or [f"rc {b.returncode}"])[-1][:200]
+                return Result(self.piece, f"failed (build: {tail})")
+            return None
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
+def _write(path: Path, text: str, piece: str, apply: bool) -> Result:
+    if path.is_file() and path.read_text() == text:
+        return Result(piece, "unchanged")
+    if not apply:
+        return Result(piece, f"would change: write {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return Result(piece, "installed")
+
+
+class ComposeStep:
+    piece = "compose"
+
+    def __init__(self, sh: _Shared):
+        self.sh = sh
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        try:
+            text, names = _render_compose(ctx, self.sh)
+        except ValueError as e:
+            return Result(self.piece, f"failed ({e})")
+        self.sh.compose_text, self.sh.up_names = text, names
+        self.sh.up_digest = hashlib.sha256(
+            (text + "\0" + " ".join(names)).encode()).hexdigest()
+        return _write(compose_path(ctx), text, self.piece, apply)
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
+class NginxStep:
+    def __init__(self, op: Operator, sh: _Shared):
+        self.op, self.sh = op, sh
+        self.piece = f"nginx {op.name}"
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        skip = _front_skip(ctx, self.sh, self.op)
+        if skip:
+            return Result(self.piece, skip)
+        try:
+            text = _render_nginx(ctx, self.op)
+        except ValueError as e:
+            return Result(self.piece, f"failed ({e})")
+        return _write(nginx_conf_path(ctx, self.op), text, self.piece, apply)
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
+class UpStep:
+    piece = "containers up"
+
+    def __init__(self, sh: _Shared):
+        self.sh = sh
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        sh = self.sh
+        if not sh.up_names or not sh.compose_text:
+            return Result(self.piece, "unchanged")
+        # The digest folds in image tags, so a new build changes it too.
+        if read_stamp(ctx.home)["up"] == sh.up_digest:
+            return Result(self.piece, "unchanged")
+        if not apply:
+            return Result(self.piece, "would change: up -d " + " ".join(sh.up_names))
+        r = ctx.runner.run(["docker-compose", "-p", project(ctx.cfg), "-f", str(compose_path(ctx)),
+                            "up", "-d", *sh.up_names], env=_env(ctx), timeout=600)
+        if r.returncode != 0:
+            tail = (r.stderr.strip().splitlines() or [f"rc {r.returncode}"])[-1][:200]
+            return Result(self.piece, f"failed (up: {tail})")
+        stamp = read_stamp(ctx.home)
+        stamp["up"] = sh.up_digest
+        write_stamp(ctx.home, stamp)
+        return Result(self.piece, "running")
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
+def container_steps(cfg: Config, blocked: set[str]) -> list:
+    sh = _Shared()
+    return ([BuildStep(s, blocked, sh) for s in _container_services(cfg)]
+            + [ComposeStep(sh)]
+            + [NginxStep(op, sh) for op in cfg.operators]
+            + [UpStep(sh)])
