@@ -1,0 +1,80 @@
+"""Config loading tests. Real files via tmp_path, no mocks."""
+from pathlib import Path
+
+import pytest
+
+from features.floor_setup.config import ConfigError, load_config
+
+EXAMPLE = Path(__file__).resolve().parent.parent / "example.toml"
+
+
+def _variant(tmp_path, old, new):
+    text = EXAMPLE.read_text()
+    assert old in text, old
+    p = tmp_path / "cfg.toml"
+    p.write_text(text.replace(old, new, 1))
+    return p
+
+
+def test_example_config_loads():
+    cfg = load_config(EXAMPLE)
+    assert any(s.cls == "writer" for s in cfg.services)
+    assert any(s.cls == "standby" for s in cfg.services)
+    assert cfg.commit.writes_committed is False
+
+
+def test_unknown_key_names_section_and_key(tmp_path):
+    p = _variant(tmp_path, 'name = "surfacing"', 'name = "surfacing"\ncolour = "x"')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "service" in str(e.value) and "colour" in str(e.value)
+
+
+def test_missing_required_field(tmp_path):
+    p = _variant(tmp_path, 'class = "writer"               # "writer" or "standby"\n', "")
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "class" in str(e.value)
+
+
+def test_wrong_type(tmp_path):
+    p = _variant(tmp_path, "tls_port = 9443", 'tls_port = "9443"')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "tls_port" in str(e.value)
+
+
+@pytest.mark.parametrize(
+    "old,new,needle",
+    [
+        ('repo = "vault"                 # optional: repo this service', 'repo = "nope"                 # x', "nope"),
+        ('upstream = "cockpit"', 'upstream = "ghost"', "ghost"),
+        ('secrets = ["git_token"]', 'secrets = ["missing_secret"]', "missing_secret"),
+        ('password_secret = "backup_password"', 'password_secret = "nosuch"', "nosuch"),
+    ],
+)
+def test_references_resolve(tmp_path, old, new, needle):
+    p = _variant(tmp_path, old, new)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert needle in str(e.value)
+
+
+def test_upstream_must_be_container(tmp_path):
+    p = _variant(tmp_path, 'upstream = "cockpit"', 'upstream = "webhook"')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "webhook" in str(e.value)
+
+
+def test_ports_must_be_unprivileged(tmp_path):
+    p = _variant(tmp_path, "tls_port = 9443", "tls_port = 443")
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "1024" in str(e.value)
+
+
+def test_tilde_expands_against_home(tmp_path):
+    cfg = load_config(EXAMPLE, home=tmp_path)
+    vault = next(r for r in cfg.repos if r.name == "vault")
+    assert vault.path == tmp_path / "vault"

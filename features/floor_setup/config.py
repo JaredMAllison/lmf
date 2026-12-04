@@ -1,0 +1,343 @@
+"""Load and validate a floor-setup instance TOML into frozen dataclasses.
+
+Pure parsing and validation: no I/O beyond reading the one config file.
+Every error is a ConfigError whose message names the section and key.
+"""
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+
+class ConfigError(Exception):
+    """Raised for any invalid config; message names section and key."""
+
+
+@dataclass(frozen=True)
+class Instance:
+    name: str
+    host_name: str
+    host_ip: str
+
+
+@dataclass(frozen=True)
+class Repo:
+    name: str
+    url: str
+    path: Path
+    branch: str
+    follow: Literal["ff-only", "none"]
+    token_secret: str | None
+
+
+@dataclass(frozen=True)
+class Operator:
+    name: str
+    tls_port: int
+    upstream: str
+    htpasswd_secret: str
+
+
+@dataclass(frozen=True)
+class ContainerSpec:
+    build_repo: str
+    dockerfile: str
+    internal_port: int
+    volumes: list[str]
+
+
+@dataclass(frozen=True)
+class Service:
+    name: str
+    cls: Literal["writer", "standby"]
+    kind: Literal["unit", "timer", "container"]
+    repo: str | None
+    workdir: str
+    command: str
+    schedule: str | None
+    venv: bool
+    env: dict[str, str]
+    env_file_secret: str | None
+    secrets: list[str]
+    port: int | None
+    container: ContainerSpec | None
+
+
+@dataclass(frozen=True)
+class Secret:
+    name: str
+    path: Path
+
+
+@dataclass(frozen=True)
+class Backup:
+    target_host: str
+    target_user: str
+    target_path: str
+    paths: list[Path]
+    schedule: str
+    password_secret: str
+    restic_version: str
+    restic_sha256: str
+
+
+@dataclass(frozen=True)
+class Commit:
+    writes_committed: bool
+    push_path_configured: bool
+
+
+@dataclass(frozen=True)
+class Config:
+    instance: Instance
+    repos: list[Repo]
+    operators: list[Operator]
+    services: list[Service]
+    secrets: dict[str, Secret]
+    backup: Backup | None
+    commit: Commit
+
+
+_MISSING = object()
+_MIN_PORT = 1024
+
+
+def _check_keys(section: str, table: dict, allowed: set[str]) -> None:
+    unknown = sorted(set(table) - allowed)
+    if unknown:
+        raise ConfigError(f"[{section}] unknown key '{unknown[0]}' (allowed: {', '.join(sorted(allowed))})")
+
+
+def _get(section: str, table: dict, key: str, typ: type, default: Any = _MISSING) -> Any:
+    """Fetch table[key], enforcing its type (bool is not accepted as int)."""
+    if key not in table:
+        if default is _MISSING:
+            raise ConfigError(f"[{section}] missing required key '{key}'")
+        return default
+    val = table[key]
+    if not isinstance(val, typ) or (typ is int and isinstance(val, bool)):
+        raise ConfigError(f"[{section}] key '{key}' must be {typ.__name__}, got {type(val).__name__}")
+    return val
+
+
+def _choice(section: str, table: dict, key: str, options: tuple[str, ...]) -> str:
+    val = _get(section, table, key, str)
+    if val not in options:
+        raise ConfigError(f"[{section}] key '{key}' must be one of {', '.join(options)}, got '{val}'")
+    return val
+
+
+def _port(section: str, table: dict, key: str, default: Any = _MISSING) -> Any:
+    val = _get(section, table, key, int, default)
+    if val is not None and val < _MIN_PORT:
+        raise ConfigError(f"[{section}] key '{key}' = {val} is privileged; ports must be >= {_MIN_PORT}")
+    return val
+
+
+def _str_list(section: str, table: dict, key: str, default: Any = _MISSING) -> list[str]:
+    val = _get(section, table, key, list, default)
+    for item in val:
+        if not isinstance(item, str):
+            raise ConfigError(f"[{section}] key '{key}' must be a list of strings")
+    return list(val)
+
+
+def _path(raw: str, home: Path) -> Path:
+    if raw == "~":
+        return home
+    if raw.startswith("~/"):
+        return home / raw[2:]
+    return Path(raw)
+
+
+def _tables(raw: dict, key: str, required: bool = True) -> list[dict]:
+    val = raw.get(key, _MISSING)
+    if val is _MISSING:
+        if required:
+            raise ConfigError(f"missing required section [[{key}]]")
+        return []
+    if not isinstance(val, list) or not all(isinstance(t, dict) for t in val):
+        raise ConfigError(f"[[{key}]] must be an array of tables")
+    return val
+
+
+def _single(raw: dict, key: str, required: bool) -> dict | None:
+    val = raw.get(key)
+    if val is None:
+        if required:
+            raise ConfigError(f"missing required section [{key}]")
+        return None
+    if not isinstance(val, dict):
+        raise ConfigError(f"[{key}] must be a table")
+    return val
+
+
+def _parse_repo(t: dict, home: Path) -> Repo:
+    _check_keys("repo", t, {"name", "url", "path", "branch", "follow", "token_secret"})
+    return Repo(
+        name=_get("repo", t, "name", str),
+        url=_get("repo", t, "url", str),
+        path=_path(_get("repo", t, "path", str), home),
+        branch=_get("repo", t, "branch", str),
+        follow=_choice("repo", t, "follow", ("ff-only", "none")),
+        token_secret=_get("repo", t, "token_secret", str, None),
+    )
+
+
+def _parse_operator(t: dict) -> Operator:
+    _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret"})
+    return Operator(
+        name=_get("operator", t, "name", str),
+        tls_port=_port("operator", t, "tls_port"),
+        upstream=_get("operator", t, "upstream", str),
+        htpasswd_secret=_get("operator", t, "htpasswd_secret", str),
+    )
+
+
+def _parse_container(t: dict) -> ContainerSpec:
+    _check_keys("service.container", t, {"build_repo", "dockerfile", "internal_port", "volumes"})
+    return ContainerSpec(
+        build_repo=_get("service.container", t, "build_repo", str),
+        dockerfile=_get("service.container", t, "dockerfile", str),
+        internal_port=_port("service.container", t, "internal_port"),
+        volumes=_str_list("service.container", t, "volumes", []),
+    )
+
+
+_SERVICE_KEYS = {
+    "name", "class", "kind", "repo", "workdir", "command", "schedule", "venv",
+    "env", "env_file_secret", "secrets", "port", "container",
+}
+
+
+def _parse_service(t: dict) -> Service:
+    _check_keys("service", t, _SERVICE_KEYS)
+    kind = _choice("service", t, "kind", ("unit", "timer", "container"))
+    env = _get("service", t, "env", dict, {})
+    if not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+        raise ConfigError("[service] key 'env' must map strings to strings")
+    schedule = _get("service", t, "schedule", str, None)
+    if kind == "timer" and schedule is None:
+        raise ConfigError("[service] key 'schedule' is required when kind = \"timer\"")
+    container = None
+    if "container" in t:
+        container = _parse_container(_get("service", t, "container", dict))
+    if kind == "container" and container is None:
+        raise ConfigError("[service] table 'container' is required when kind = \"container\"")
+    return Service(
+        name=_get("service", t, "name", str),
+        cls=_choice("service", t, "class", ("writer", "standby")),
+        kind=kind,
+        repo=_get("service", t, "repo", str, None),
+        workdir=_get("service", t, "workdir", str, "."),
+        command=_get("service", t, "command", str),
+        schedule=schedule,
+        venv=_get("service", t, "venv", bool, False),
+        env=dict(env),
+        env_file_secret=_get("service", t, "env_file_secret", str, None),
+        secrets=_str_list("service", t, "secrets", []),
+        port=_port("service", t, "port", None),
+        container=container,
+    )
+
+
+def _parse_backup(t: dict, home: Path) -> Backup:
+    keys = {"target_host", "target_user", "target_path", "paths", "schedule",
+            "password_secret", "restic_version", "restic_sha256"}
+    _check_keys("backup", t, keys)
+    return Backup(
+        target_host=_get("backup", t, "target_host", str),
+        target_user=_get("backup", t, "target_user", str),
+        target_path=_get("backup", t, "target_path", str),
+        paths=[_path(p, home) for p in _str_list("backup", t, "paths")],
+        schedule=_get("backup", t, "schedule", str),
+        password_secret=_get("backup", t, "password_secret", str),
+        restic_version=_get("backup", t, "restic_version", str),
+        restic_sha256=_get("backup", t, "restic_sha256", str),
+    )
+
+
+def _unique(section: str, names: list[str]) -> None:
+    seen: set[str] = set()
+    for n in names:
+        if n in seen:
+            raise ConfigError(f"[{section}] duplicate name '{n}'")
+        seen.add(n)
+
+
+def _validate_references(cfg: Config) -> None:
+    repos = {r.name for r in cfg.repos}
+    containers = {s.name for s in cfg.services if s.kind == "container"}
+
+    def need_secret(where: str, key: str, name: str | None) -> None:
+        if name is not None and name not in cfg.secrets:
+            raise ConfigError(f"[{where}] key '{key}' refers to undefined secret '{name}'")
+
+    for r in cfg.repos:
+        need_secret("repo", "token_secret", r.token_secret)
+    for o in cfg.operators:
+        if o.upstream not in containers:
+            raise ConfigError(
+                f"[operator] key 'upstream' = '{o.upstream}' is not a defined container service")
+        need_secret("operator", "htpasswd_secret", o.htpasswd_secret)
+    for s in cfg.services:
+        if s.repo is not None and s.repo not in repos:
+            raise ConfigError(f"[service] key 'repo' refers to undefined repo '{s.repo}'")
+        if s.container is not None and s.container.build_repo not in repos:
+            raise ConfigError(
+                f"[service.container] key 'build_repo' refers to undefined repo '{s.container.build_repo}'")
+        need_secret("service", "env_file_secret", s.env_file_secret)
+        for name in s.secrets:
+            need_secret("service", "secrets", name)
+    if cfg.backup is not None:
+        need_secret("backup", "password_secret", cfg.backup.password_secret)
+
+
+def load_config(path: Path, home: Path | None = None) -> Config:
+    """Parse and validate the TOML at `path`; `~` expands against `home`."""
+    home = Path.home() if home is None else home
+    try:
+        raw = tomllib.loads(Path(path).read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise ConfigError(f"invalid TOML: {e}") from e
+
+    _check_keys("config", raw, {"instance", "repo", "operator", "service", "secret", "backup", "commit"})
+
+    inst = _single(raw, "instance", True)
+    _check_keys("instance", inst, {"name", "host_name", "host_ip"})
+    instance = Instance(
+        name=_get("instance", inst, "name", str),
+        host_name=_get("instance", inst, "host_name", str),
+        host_ip=_get("instance", inst, "host_ip", str),
+    )
+
+    secrets: dict[str, Secret] = {}
+    for t in _tables(raw, "secret", required=False):
+        _check_keys("secret", t, {"name", "path"})
+        name = _get("secret", t, "name", str)
+        if name in secrets:
+            raise ConfigError(f"[secret] duplicate name '{name}'")
+        secrets[name] = Secret(name, _path(_get("secret", t, "path", str), home))
+
+    repos = [_parse_repo(t, home) for t in _tables(raw, "repo", required=False)]
+    operators = [_parse_operator(t) for t in _tables(raw, "operator", required=False)]
+    services = [_parse_service(t) for t in _tables(raw, "service")]
+    _unique("repo", [r.name for r in repos])
+    _unique("operator", [o.name for o in operators])
+    _unique("service", [s.name for s in services])
+
+    bt = _single(raw, "backup", False)
+    backup = _parse_backup(bt, home) if bt is not None else None
+
+    ct = _single(raw, "commit", True)
+    _check_keys("commit", ct, {"writes_committed", "push_path_configured"})
+    commit = Commit(
+        writes_committed=_get("commit", ct, "writes_committed", bool),
+        push_path_configured=_get("commit", ct, "push_path_configured", bool),
+    )
+
+    cfg = Config(instance, repos, operators, services, secrets, backup, commit)
+    _validate_references(cfg)
+    return cfg

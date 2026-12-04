@@ -1,0 +1,89 @@
+# Example floor config. Placeholder values only; copy and edit for an instance.
+
+[instance]
+name = "example"          # instance name
+host_name = "floor-host"  # hostname of the machine being set up
+host_ip = "192.0.2.10"    # address operators reach the floor on
+
+[[repo]]
+name = "vault"                                   # referenced by services
+url = "https://git.example.invalid/example/vault.git"  # clone URL
+path = "~/vault"                                 # checkout location (~ = home)
+branch = "main"                                  # branch to track
+follow = "ff-only"                               # "ff-only" or "none"
+token_secret = "git_token"                       # optional: secret holding a token
+
+[[repo]]
+name = "cockpit"
+url = "https://git.example.invalid/example/cockpit.git"
+path = "~/cockpit"
+branch = "main"
+follow = "none"
+
+[[operator]]
+name = "alice"                  # operator name
+tls_port = 9443                 # TLS port (>= 1024)
+upstream = "cockpit"            # name of a container service
+htpasswd_secret = "alice_htpasswd"  # secret holding the htpasswd file
+
+[[secret]]
+name = "git_token"              # referenced by name elsewhere
+path = "~/.config/floor/git_token"  # file that holds the secret
+
+[[secret]]
+name = "alice_htpasswd"
+path = "~/.config/floor/alice.htpasswd"
+
+[[secret]]
+name = "backup_password"
+path = "~/.config/floor/backup_password"
+
+[[service]]
+name = "surfacing"             # unit name
+class = "writer"               # "writer" or "standby"
+kind = "timer"                 # "unit", "timer" or "container"
+repo = "vault"                 # optional: repo this service runs from
+workdir = "."                  # working directory inside the repo
+command = "python3 surface.py" # command to run
+schedule = "*:0/15"            # required for timers (systemd OnCalendar)
+venv = false                   # create a virtualenv for the repo
+secrets = ["git_token"]        # secrets made available to the service
+
+[[service]]
+name = "webhook"
+class = "writer"
+kind = "unit"
+repo = "vault"
+workdir = "."
+command = "python3 webhook.py"
+port = 7832                    # optional: port the service listens on (>= 1024)
+env_file_secret = "git_token"  # optional: secret file loaded as an env file
+[service.env]                  # optional: plain environment variables
+MODE = "example"
+
+[[service]]
+name = "cockpit"
+class = "standby"
+kind = "container"
+repo = "cockpit"
+command = "serve"
+port = 9100
+[service.container]
+build_repo = "cockpit"         # repo to build the image from
+dockerfile = "Dockerfile"      # path within build_repo
+internal_port = 8080           # port inside the container (>= 1024)
+volumes = ["~/vault:/vault:ro"]  # optional volume mounts
+
+[commit]
+writes_committed = false       # does the writer commit what it writes?
+push_path_configured = false   # is a push path set up?
+
+[backup]                       # optional section
+target_host = "backup.example.invalid"
+target_user = "backup"
+target_path = "/srv/backup/example"
+paths = ["~/vault"]
+schedule = "daily"
+password_secret = "backup_password"
+restic_version = "0.0.0"
+restic_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
