@@ -1,7 +1,7 @@
 # Floor setup script — design
 
 **Date:** 2026-12-03
-**Status:** design, pending operator approval
+**Status:** approved 2026-12-03; built on feature/floor-setup
 **Author:** Claude von Marlin (drafted) · operator (decisions marked *(operator)*)
 **Feature:** `features/floor_setup/`
 

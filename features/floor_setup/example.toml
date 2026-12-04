@@ -67,12 +67,17 @@ class = "standby"
 kind = "container"
 repo = "cockpit"
 command = "serve"
-port = 9100
+port = 9100                   # optional: published to the LAN as <port>:<internal_port>
 [service.container]
 build_repo = "cockpit"         # repo to build the image from
 dockerfile = "Dockerfile"      # path within build_repo
 internal_port = 8080           # port inside the container (>= 1024)
 volumes = ["~/vault:/vault:ro"]  # optional volume mounts
+# context = "app"              # optional: subdirectory of build_repo used as the build context
+#                              # (dockerfile is then relative to it; default is the repo root)
+# user = "0:0"                 # optional: compose `user:` as uid[:gid] or a name. Under rootless
+#                              # Podman "0:0" is the unprivileged host user, which is what lets a
+#                              # non-root image read a mode-600 secret mounted into it
 
 [commit]
 writes_committed = false       # does the writer commit what it writes?
