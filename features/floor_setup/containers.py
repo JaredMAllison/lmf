@@ -23,6 +23,7 @@ import tempfile
 from pathlib import Path
 from string import Template
 
+from features.floor_setup import preflight
 from features.floor_setup.config import Config, Operator, Service
 from features.floor_setup.core import Ctx, Result
 from features.floor_setup.state import read_stamp, write_stamp
@@ -52,10 +53,14 @@ def nginx_main_path(ctx: Ctx) -> Path:
 
 
 def _q(value: str) -> str:
-    """YAML double-quoted scalar (JSON strings are valid YAML)."""
+    """YAML double-quoted scalar (JSON strings are valid YAML).
+
+    `$` is doubled: docker-compose interpolates `$VAR` in values, and a
+    literal dollar must reach the container unchanged.
+    """
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
         raise ValueError("invalid character in value")
-    return json.dumps(value)
+    return json.dumps(value).replace("$", "$$")
 
 
 def _expand(ctx: Ctx, vol: str) -> str:
@@ -80,6 +85,55 @@ def env(ctx: Ctx) -> dict:
     return {**os.environ, "DOCKER_HOST": f"unix://{runtime}/podman/podman.sock"}
 
 
+PODMAN_SOCKET = "podman.socket"
+PODMAN_RESTART = "podman-restart.service"
+
+
+def check_podman(ctx: Ctx) -> list[Result]:
+    """Read-only: the socket compose talks to, and the boot-time container restart."""
+    from features.floor_setup.units import _is_active, _is_enabled  # lazy: units imports preflight
+    sock = (Result(PODMAN_SOCKET, "running") if _is_active(ctx, PODMAN_SOCKET)
+            else Result(PODMAN_SOCKET, f"failed ({PODMAN_SOCKET} not active)"))
+    boot = (Result(PODMAN_RESTART, "installed") if _is_enabled(ctx, PODMAN_RESTART)
+            else Result(PODMAN_RESTART, f"failed ({PODMAN_RESTART} not enabled)"))
+    return [sock, boot]
+
+
+class PodmanUnitStep:
+    """Ensure a rootless Podman user unit is enabled (and for the socket, active).
+
+    Neither unit is a writer. Probes first, so a second apply makes no
+    mutating call; a missing unit is a failure that skips the containers.
+    """
+
+    def __init__(self, unit: str, now: bool, sh: "_Shared"):
+        self.unit, self.now, self.sh = unit, now, sh
+        self.piece = unit
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        from features.floor_setup.units import _is_active, _is_enabled, _systemctl
+        ok = _is_enabled(ctx, self.unit) and (not self.now or _is_active(ctx, self.unit))
+        if ok:
+            return Result(self.piece, "unchanged")
+        if _systemctl(ctx, "cat", self.unit).returncode != 0:
+            self.sh.podman_failed = f"{self.unit} not found"
+            return Result(self.piece, f"failed ({self.unit} not found)")
+        argv = ["enable", "--now", self.unit] if self.now else ["enable", self.unit]
+        if not apply:
+            return Result(self.piece, "would change: " + " ".join(argv))
+        r = _systemctl(ctx, *argv)
+        if r.returncode != 0:
+            self.sh.podman_failed = f"{self.unit} could not be enabled"
+            return Result(self.piece, f"failed (systemctl {argv[0]} rc {r.returncode})")
+        return Result(self.piece, "installed")
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
 def _image(cfg: Config, s: Service, commit: str) -> str:
     return f"localhost/{project(cfg)}-{s.name}:{commit[:12]}"
 
@@ -99,9 +153,12 @@ class _Shared:
         self.blocked: set[str] = set()      # services blocked before containers ran
         self.tls_failed = False
         self.fronts: dict[str, str] = {}    # nginx service -> digest of conf + main conf + cert/key
+        self.podman_failed: str | None = None  # why the podman units are unusable
 
 
 def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
+    if sh.podman_failed:
+        return f"skipped ({sh.podman_failed})"
     if sh.tls_failed:
         return "skipped (tls failed)"
     up = next((s for s in ctx.cfg.services if s.name == op.upstream), None)
@@ -114,9 +171,9 @@ def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
             return f"skipped (upstream {op.upstream} unavailable)"
     elif up.port is None:
         return f"skipped (upstream {op.upstream} has no port)"
-    sec = ctx.cfg.secrets.get(op.htpasswd_secret)
-    if sec is None or not sec.path.is_file():
-        return f"skipped (missing secret {op.htpasswd_secret})"
+    problem = preflight.secret_problem(ctx.cfg, op.htpasswd_secret)
+    if problem:
+        return f"skipped ({problem})"
     return None
 
 
@@ -135,9 +192,12 @@ def _render_nginx(ctx: Ctx, op: Operator) -> str:
 
 
 def _service_block(name: str, image: str, volumes: list[str], ports: list[str],
-                   env_files: list[str] = (), env: dict[str, str] | None = None) -> str:
+                   env_files: list[str] = (), env: dict[str, str] | None = None,
+                   user: str | None = None) -> str:
     lines = [f"  {name}:", f"    image: {_q(image)}", "    restart: unless-stopped",
              "    extra_hosts:", f"      - {_q(HOST_ALIAS)}"]
+    if user:
+        lines.append(f"    user: {_q(user)}")
     if env_files:
         lines += ["    env_file:"] + [f"      - {_q(f)}" for f in env_files]
     if env:
@@ -165,8 +225,9 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
             p = str(cfg.secrets[s.env_file_secret].path)
             _q(p)
             env_files.append(p)
-        blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, [],
-                                     env_files, s.env))
+        ports = [f"{s.port}:{s.container.internal_port}"] if s.port is not None else []
+        blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, ports,
+                                     env_files, s.env, s.container.user))
         names.append(s.name)
     crt, key = server_cert_paths(ctx)
     for op in cfg.operators:
@@ -187,6 +248,12 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
     return text, names
 
 
+def _spec_digest(s: Service) -> str:
+    """What besides the commit shapes the image: changing it must rebuild."""
+    c = s.container
+    return hashlib.sha256(f"{c.context or ''}\0{c.dockerfile}".encode()).hexdigest()
+
+
 def _git(ctx: Ctx, repo: Path, *args: str):
     return ctx.runner.run(["git", "-C", str(repo), *args])
 
@@ -204,6 +271,9 @@ class BuildStep:
         if s.name in self.blocked:
             sh.out.add(s.name)
             return Result(self.piece, "skipped (blocked by preflight)")
+        if sh.podman_failed:
+            sh.out.add(s.name)
+            return Result(self.piece, f"skipped ({sh.podman_failed})")
         repo = next((r for r in ctx.cfg.repos if r.name == s.container.build_repo), None)
         if repo is None or not repo.path.is_dir():
             sh.out.add(s.name)
@@ -214,7 +284,8 @@ class BuildStep:
             return Result(self.piece, f"failed (branch {repo.branch} not found)")
         commit = head.stdout.strip()
         stamp = read_stamp(ctx.home)
-        if stamp["built"].get(s.name) == commit:
+        spec = _spec_digest(s)
+        if stamp["built"].get(s.name) == commit and stamp["spec"].get(s.name) == spec:
             sh.refs[s.name] = commit
             return Result(self.piece, "unchanged")
         if _git(ctx, repo.path, "status", "--porcelain", "--untracked-files=no").stdout.strip():
@@ -235,6 +306,7 @@ class BuildStep:
             sh.out.add(s.name)
             return r
         stamp["built"][s.name] = commit
+        stamp["spec"][s.name] = spec
         write_stamp(ctx.home, stamp)
         return Result(self.piece, "installed", f"built from {repo.branch} at {commit[:12]}")
 
@@ -244,7 +316,7 @@ class BuildStep:
         try:
             tar = scratch / "context.tar"
             ctxdir = scratch / "context"
-            a = _git(ctx, repo.path, "archive", "--format=tar", "-o", str(tar), repo.branch)
+            a = _git(ctx, repo.path, "archive", "--format=tar", "-o", str(tar), commit)
             if a.returncode != 0:
                 return Result(self.piece, f"failed (git archive: {a.stderr.strip()[:200]})")
             ctxdir.mkdir()
@@ -253,11 +325,15 @@ class BuildStep:
                     t.extractall(ctxdir, filter="data")
                 else:  # pragma: no cover - old interpreters
                     t.extractall(ctxdir)
-            dockerfile = (ctxdir / s.container.dockerfile).resolve()
-            if not dockerfile.is_relative_to(ctxdir.resolve()) or not dockerfile.is_file():
+            root = ctxdir.resolve()
+            build_ctx = (root / s.container.context).resolve() if s.container.context else root
+            if not build_ctx.is_relative_to(root) or not build_ctx.is_dir():
+                return Result(self.piece, f"failed (build context {s.container.context} not in repo)")
+            dockerfile = (build_ctx / s.container.dockerfile).resolve()
+            if not dockerfile.is_relative_to(build_ctx) or not dockerfile.is_file():
                 return Result(self.piece, f"failed (dockerfile {s.container.dockerfile} not in repo)")
             b = ctx.runner.run(["podman", "build", "-t", _image(ctx.cfg, s, commit),
-                                "-f", str(dockerfile), str(ctxdir)], timeout=1800)
+                                "-f", str(dockerfile), str(build_ctx)], timeout=1800)
             if b.returncode != 0:
                 tail = (b.stderr.strip().splitlines() or [f"rc {b.returncode}"])[-1][:200]
                 return Result(self.piece, f"failed (build: {tail})")
@@ -345,6 +421,8 @@ class UpStep:
 
     def _go(self, ctx: Ctx, apply: bool) -> Result:
         sh = self.sh
+        if sh.podman_failed:
+            return Result(self.piece, f"skipped ({sh.podman_failed})")
         if not sh.up_names or not sh.compose_text:
             return Result(self.piece, "unchanged")
         stamp = read_stamp(ctx.home)
@@ -386,7 +464,8 @@ class UpStep:
 def container_steps(cfg: Config, blocked: set[str], tls_failed: bool = False) -> list:
     sh = _Shared()
     sh.blocked, sh.tls_failed = blocked, tls_failed
-    return ([BuildStep(s, blocked, sh) for s in _container_services(cfg)]
+    return ([PodmanUnitStep(PODMAN_SOCKET, True, sh), PodmanUnitStep(PODMAN_RESTART, False, sh)]
+            + [BuildStep(s, blocked, sh) for s in _container_services(cfg)]
             + [ComposeStep(sh)]
             + [NginxStep(op, sh) for op in cfg.operators]
             + [UpStep(sh)])

@@ -99,7 +99,8 @@ def test_start_writers_refuses_without_flag_or_commit_config(tmp_path):
 
 def test_start_writers_enables_and_sets_role(tmp_path):
     ctx = make(tmp_path, [svc("eng", "writer", kind="timer", schedule="daily"),
-                          svc("hook", "writer"), svc("web", "standby")])
+                          svc("hook", "writer"), svc("web", "standby")],
+               responses={("systemctl", "--user", "is-active"): CP("active\n")})
     apply_all(ctx)
     ctx.runner.calls.clear()
     rows = units.start_writers(ctx, i_am_the_host=True)
@@ -245,3 +246,40 @@ def test_rollback_reports_stuck_disable_and_stops_timer_service(tmp_path):
     rows = units.start_writers(ctx, i_am_the_host=True)
     assert "COULD NOT roll back: a" in rows[0].state
     assert ["stop", "lmf-t-a.service"] in sysargs(ctx)
+
+
+def test_running_writer_on_standby_is_failed_even_when_blocked(tmp_path):
+    """M2: the loud case is never hidden behind a blocked row."""
+    ctx = make(tmp_path, [Service("w", "writer", "unit", "app", ".", "x", None, False, {},
+                                  "envf", [], None, None)],
+               responses={("systemctl", "--user", "is-active"): CP("active\n")})
+    rows = apply_all(ctx, blocked={"w"})
+    assert rows[-1].state == "failed (writer running but role is standby)"
+    (tmp_path / "q").mkdir()
+    quiet = make(tmp_path / "q", [svc("w", "writer")])
+    assert apply_all(quiet, blocked={"w"})[-1].state == "skipped (blocked by preflight)"
+
+
+def test_start_writers_verifies_active_and_rolls_back(tmp_path):
+    """M7a"""
+    ctx = make(tmp_path, [svc("a", "writer"), svc("b", "writer")], responses={
+        ("systemctl", "--user", "is-active", "lmf-t-a.service"): CP("active\n"),
+        ("systemctl", "--user", "is-active", "lmf-t-b.service"): CP("inactive\n", 3)})
+    apply_all(ctx)
+    ctx.runner.calls.clear()
+    rows = units.start_writers(ctx, i_am_the_host=True)
+    assert len(rows) == 1 and rows[0].piece == "service b"
+    assert rows[0].state.startswith("failed (writer did not stay running")
+    assert ["disable", "--now", "lmf-t-a.service"] in sysargs(ctx)
+    assert ["disable", "--now", "lmf-t-b.service"] in sysargs(ctx)
+    assert read_role(tmp_path) == "standby"
+
+
+def test_rollback_message_reports_the_actual_role(tmp_path):
+    """M7b: not 'stays standby' when the role is host."""
+    ctx = make(tmp_path, [svc("a", "writer")], responses={
+        ("systemctl", "--user", "enable", "--now", "lmf-t-a.service"): CP(rc=1)})
+    apply_all(ctx)
+    write_role(tmp_path, "host")
+    state = units.start_writers(ctx, i_am_the_host=True)[0].state
+    assert "role stays host" in state and "role stays standby" not in state

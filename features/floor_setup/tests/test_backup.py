@@ -36,6 +36,7 @@ def make(tmp_path, sha=SHA, runner=None, secret=True):
     if secret:
         pw.parent.mkdir(exist_ok=True)
         pw.write_text("TOPSECRETPW\n")
+        pw.chmod(0o600)
     b = Backup("192.0.2.10", "alice", "/srv/backup/example", [tmp_path / "my vault", tmp_path / "docs"],
                "*-*-* 02:00:00", "backup_password", "0.16.0", sha)
     cfg = Config(instance=Instance("t", "h", "10.0.0.1"), repos=[], operators=[], services=[],
@@ -170,17 +171,44 @@ def _fmt(dt):
     return dt.strftime("%a %Y-%m-%d %H:%M:%S UTC")
 
 
+def _stamp(ctx, age_hours):
+    p = backup.success_stamp(ctx.home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("")
+    t = (datetime.now(timezone.utc) - timedelta(hours=age_hours)).timestamp()
+    os.utime(p, (t, t))
+
+
+def _check(tmp_path, ts, status="0", stamp_age=None):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    ctx = make(tmp_path, runner=_show(ts, status))
+    if stamp_age is not None:
+        _stamp(ctx, stamp_age)
+    return backup.check_backup(ctx).state
+
+
 def test_check_warns_when_stale(tmp_path):
-    old = datetime.now(timezone.utc) - timedelta(hours=49, minutes=5)
-    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(old)))).state == "failed (last backup 49h ago)"
+    ran = _fmt(datetime.now(timezone.utc) - timedelta(hours=3))
+    assert _check(tmp_path, ran, stamp_age=49.1) == "warning (last successful backup 49h ago)"
 
 
 def test_check_states(tmp_path):
-    recent = datetime.now(timezone.utc) - timedelta(hours=3)
-    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(recent)))).state == "running"
-    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(recent), "2"))).state == "failed (last backup exited 2)"
-    assert backup.check_backup(make(tmp_path, runner=_show(""))).state == "warning (backup has not run yet)"
-    assert backup.check_backup(make(tmp_path, runner=_show("n/a"))).state == "warning (backup has not run yet)"
+    ran = _fmt(datetime.now(timezone.utc) - timedelta(hours=3))
+    assert _check(tmp_path / "a", ran, stamp_age=3) == "running"
+    assert _check(tmp_path / "b", ran, "2", stamp_age=3) == "warning (last backup exited 2; last success 3h ago)"
+    assert _check(tmp_path / "c", ran, "2") == "warning (last backup exited 2; no success recorded)"
+    assert _check(tmp_path / "d", "") == "warning (backup has not run yet)"
+    assert _check(tmp_path / "e", "n/a") == "warning (backup has not run yet)"
+
+
+def test_script_touches_success_stamp_only_after_backup(tmp_path):
+    ctx = make(tmp_path)
+    backup.ScriptStep().apply(ctx)
+    text = backup._script_path(tmp_path).read_text()
+    stamp = str(backup.success_stamp(tmp_path))
+    assert stamp in text and "exec " not in text
+    assert text.index(" backup ") < text.index("\ntouch ")
+    assert "set -eu" in text  # a failed restic exits before the touch
 
 
 def test_alias_unattended_host_key_handling(tmp_path):
@@ -207,3 +235,16 @@ def test_symlinked_ssh_config_preserved(tmp_path):
     text = (dots / "ssh_config").read_text()
     assert text.count(backup.INCLUDE) == 1 and text.endswith(orig)
     assert (dots / "ssh_config").stat().st_mode & 0o777 == 0o600
+
+
+def test_password_wrong_mode_skips_script_and_timer(tmp_path):
+    """I1"""
+    ctx = make(tmp_path)
+    pw = ctx.cfg.secrets["backup_password"].path
+    pw.chmod(0o644)
+    rows = run_all(ctx)
+    want = "skipped (secret backup_password mode 644, need 600)"
+    assert row(rows, "backup script").state == want
+    assert row(rows, "backup timer").state == want
+    assert not backup._script_path(tmp_path).exists()
+    assert pw.stat().st_mode & 0o777 == 0o644

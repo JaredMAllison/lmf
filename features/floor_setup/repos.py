@@ -10,6 +10,7 @@ import os
 import shutil
 from pathlib import Path
 
+from features.floor_setup import preflight
 from features.floor_setup.config import Config, Repo
 from features.floor_setup.core import Ctx, Result
 
@@ -51,16 +52,16 @@ class RepoStep:
     def _evaluate(self, ctx: Ctx, apply: bool) -> Result:
         repo = self.repo
         if repo.token_secret:
-            sec = ctx.cfg.secrets.get(repo.token_secret)
-            if sec is None or not sec.path.is_file():
-                return Result(self.piece, f"skipped (missing secret {repo.token_secret})")
+            problem = preflight.secret_problem(ctx.cfg, repo.token_secret)
+            if problem:
+                return Result(self.piece, f"skipped ({problem})")
         env = askpass_env(ctx, repo)
 
         if not repo.path.exists() or (repo.path.is_dir() and not any(repo.path.iterdir())):
             if not apply:
                 return Result(self.piece, f"would change: clone {repo.url} ({repo.branch})")
             repo.path.parent.mkdir(parents=True, exist_ok=True)
-            r = ctx.runner.run(["git", "clone", "--branch", repo.branch, repo.url, str(repo.path)], env=env)
+            r = ctx.runner.run(["git", "clone", "--branch", repo.branch, "--", repo.url, str(repo.path)], env=env)
             if r.returncode != 0:
                 return Result(self.piece, f"failed (clone: {r.stderr.strip()[:200]})")
             return Result(self.piece, "installed", f"cloned {repo.branch}")

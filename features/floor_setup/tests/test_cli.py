@@ -135,6 +135,21 @@ def cli(world, *args, runner=None):
                             runner=runner or RecordingRunner(), home=world["home"])
 
 
+PODMAN = {
+    ("systemctl", "--user", "is-enabled", "podman.socket"): subprocess.CompletedProcess([], 0, "enabled\n", ""),
+    ("systemctl", "--user", "is-active", "podman.socket"): subprocess.CompletedProcess([], 0, "active\n", ""),
+    ("systemctl", "--user", "is-enabled", "podman-restart.service"):
+        subprocess.CompletedProcess([], 0, "enabled\n", ""),
+}
+ACTIVE = {
+    ("systemctl", "--user", "is-active", "lmf-example-webhook.service"):
+        subprocess.CompletedProcess([], 0, "active\n", ""),
+    ("systemctl", "--user", "is-enabled", "lmf-example-webhook.service"):
+        subprocess.CompletedProcess([], 0, "enabled\n", ""),
+    **PODMAN,
+}
+
+
 def test_default_command_is_plan_and_changes_nothing(world, capsys):
     r = RecordingRunner()
     assert floor_setup.main(["--config", str(world["cfg"])], runner=r, home=world["home"]) == 0
@@ -146,12 +161,7 @@ def test_default_command_is_plan_and_changes_nothing(world, capsys):
 
 
 def test_apply_then_apply_is_noop(world, capsys):
-    r = RecordingRunner(responses={
-        ("systemctl", "--user", "is-active", "lmf-example-webhook.service"):
-            subprocess.CompletedProcess([], 0, "active\n", ""),
-        ("systemctl", "--user", "is-enabled", "lmf-example-webhook.service"):
-            subprocess.CompletedProcess([], 0, "enabled\n", ""),
-    })
+    r = RecordingRunner(responses=ACTIVE)
     assert cli(world, "apply", runner=r) == 0
     assert (world["home"] / ".config/systemd/user/lmf-example-webhook.service").exists()
     assert (world["home"] / "vault" / ".git").exists()
@@ -178,12 +188,6 @@ def free_port():
     return p
 
 
-ACTIVE = {
-    ("systemctl", "--user", "is-active", "lmf-example-webhook.service"):
-        subprocess.CompletedProcess([], 0, "active\n", ""),
-    ("systemctl", "--user", "is-enabled", "lmf-example-webhook.service"):
-        subprocess.CompletedProcess([], 0, "enabled\n", ""),
-}
 EARLIER = ("repo ", "venv ", "tls", "unit ", "service ", "systemd")
 
 
@@ -360,7 +364,7 @@ def test_check_container_running_row(world, capsys):
     r = RecordingRunner(responses={("docker-compose", "-p"): subprocess.CompletedProcess(
         [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
     cli(world, "check", runner=r)
-    assert "container cockpit | running" in capsys.readouterr().out
+    assert table(capsys.readouterr().out)["container cockpit"] == "running"
 
 
 def test_backup_to_this_host_is_refused(world, capsys):
@@ -381,14 +385,18 @@ def test_warning_does_not_fail_exit(world):
 
 
 def test_check_healthy_standby_exits_0(world, capsys):
-    """Writer port and unpublished container port are not probed; healthy stubs give exit 0."""
+    """A writer's port is not probed on a standby; a container's published port is."""
     import socket
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     s.listen()
     tls_port = s.getsockname()[1]
+    c = socket.socket()
+    c.bind(("127.0.0.1", 0))
+    c.listen()
+    cport = c.getsockname()[1]
     txt = world["cfg"].read_text().replace("59443", str(tls_port))
-    wport, cport = free_port(), free_port()
+    wport = free_port()
     txt = txt.replace('command = "python3 surface.py"', f'command = "python3 surface.py"\nport = {wport}')
     txt = txt.replace('command = "serve"', f'command = "serve"\nport = {cport}')
     world["cfg"].write_text(txt)
@@ -398,7 +406,83 @@ def test_check_healthy_standby_exits_0(world, capsys):
         r = RecordingRunner(responses={**ACTIVE, ("docker-compose", "-p"): subprocess.CompletedProcess(
             [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
         assert cli(world, "check", runner=r) == 0
+        out = capsys.readouterr().out
+        assert str(wport) not in out
+        assert table(out)[f"port {cport}"] == "running"
     finally:
         s.close()
+        c.close()
+
+
+def test_check_probes_published_container_port_and_reports_closed(world, capsys):
+    cport = free_port()
+    world["cfg"].write_text(world["cfg"].read_text().replace(
+        'command = "serve"', f'command = "serve"\nport = {cport}'))
+    cli(world, "apply", runner=RecordingRunner(responses=ACTIVE))
+    capsys.readouterr()
+    r = RecordingRunner(responses={**ACTIVE, ("docker-compose", "-p"): subprocess.CompletedProcess(
+        [], 0, "lmf-example_cockpit_1   serve   Up 3 minutes\n", "")})
+    assert cli(world, "check", runner=r) == 1
+    assert table(capsys.readouterr().out)[f"port {cport}"] == f"failed (port {cport} not answering)"
+
+
+# ---- final fix wave -------------------------------------------------------
+
+def test_htpasswd_wrong_mode_skips_front_end_to_end(world, capsys):
+    """I1: apply exits 0, the front is skipped with the mode reason and never started."""
+    (world["home"] / "sec" / "alice.htpasswd").chmod(0o644)
+    r = RecordingRunner(responses=ACTIVE)
+    assert cli(world, "apply", runner=r) == 0
+    states = table(capsys.readouterr().out)
+    assert states["nginx alice"] == "skipped (secret alice_htpasswd mode 644, need 600)"
+    assert states["secret alice_htpasswd"].startswith("skipped (secret alice_htpasswd mode 644")
+    assert not any("nginx-alice" in " ".join(c) for c in r.mutating_calls())
+    assert (world["home"] / "sec" / "alice.htpasswd").stat().st_mode & 0o777 == 0o644
+
+
+def test_podman_units_enabled_first_apply_only_and_not_by_plan(world):
+    """I3"""
+    bare = RecordingRunner(responses={k: v for k, v in ACTIVE.items() if k not in PODMAN})
+    cli(world, "plan", runner=bare)
+    assert bare.mutating_calls() == []
+    cli(world, "apply", runner=bare)
+    enabled = [c[3:] for c in bare.mutating_calls() if c[:3] == ["systemctl", "--user", "enable"]]
+    assert ["--now", "podman.socket"] in enabled and ["podman-restart.service"] in enabled
+    assert not any("surfacing" in " ".join(c) for c in bare.calls if "enable" in c)
+
+
+class Boom(RecordingRunner):
+    """The container build step blows up as a real OSError would."""
+    def run(self, argv, **kw):
+        if argv[:2] == ["podman", "build"]:
+            raise PermissionError(13, "Permission denied", "/secret/path")
+        return super().run(argv, **kw)
+
+
+def test_step_exception_becomes_failed_row_and_table_prints(world, capsys):
+    """I6"""
+    assert cli(world, "apply", runner=Boom(responses=ACTIVE)) == 1
     out = capsys.readouterr().out
-    assert str(wport) not in out and str(cport) not in out
+    states = table(out)
+    assert states["container cockpit"].startswith("failed (PermissionError")
+    assert "piece" in out and "containers up" in states and "repo vault" in states
+
+
+def test_undecodable_config_exits_2(world, capsys):
+    world["cfg"].write_bytes(b"\xff\xfe\x00")
+    assert cli(world, "plan") == 2
+    assert "config error" in capsys.readouterr().err
+
+
+def test_corrupt_state_file_warns_and_stop_writers_still_works(world, capsys):
+    """M1"""
+    cli(world, "apply", runner=RecordingRunner(responses=ACTIVE))
+    sp = world["home"] / ".config/lmf/floor-state.toml"
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text("role = [")
+    capsys.readouterr()
+    assert cli(world, "check", runner=RecordingRunner(responses=ACTIVE)) in (0, 1)
+    assert table(capsys.readouterr().out)["role"] == "warning (state file unreadable; treated as standby)"
+    assert cli(world, "stop-writers", runner=RecordingRunner()) == 0
+    assert "unreadable" in capsys.readouterr().out
+    assert read_role(world["home"]) == "standby"

@@ -189,26 +189,32 @@ class ActivateStep:
         self.s, self.blocked, self.shared = s, blocked, shared
         self.piece = f"service {s.name}"
 
-    def _writer(self, ctx: Ctx) -> Result:
+    def _writer(self, ctx: Ctx, skip: Result | None) -> Result:
+        """Writers are only probed. A running writer on a standby is reported
+        even when the unit is otherwise blocked or invalid: that is the loud case."""
         unit = _activate_unit(ctx.cfg, self.s)
-        active = _is_active(ctx, unit)
         if read_role(ctx.home) != "host":
-            if active or _is_enabled(ctx, unit):
+            if _is_active(ctx, unit) or _is_enabled(ctx, unit):
                 return Result(self.piece, "failed (writer running but role is standby)")
-            return Result(self.piece, "stopped (writer: host is elsewhere)")
-        if not active:
+            return skip or Result(self.piece, "stopped (writer: host is elsewhere)")
+        if skip:
+            return skip
+        if not _is_active(ctx, unit):
             return Result(self.piece, "failed (writer not running but role is host)")
         if self.s.name in self.shared.changed:
             return Result(self.piece, "warning (unit changed while running; stop-writers then start-writers to apply)")
         return Result(self.piece, "running")
 
     def _go(self, ctx: Ctx, apply: bool) -> Result:
+        skip = None
         if self.s.name in self.blocked:
-            return Result(self.piece, "skipped (blocked by preflight)")
-        if self.s.name in self.shared.failed:
-            return Result(self.piece, "skipped (unit file invalid)")
+            skip = Result(self.piece, "skipped (blocked by preflight)")
+        elif self.s.name in self.shared.failed:
+            skip = Result(self.piece, "skipped (unit file invalid)")
         if self.s.cls == "writer":
-            return self._writer(ctx)
+            return self._writer(ctx, skip)
+        if skip:
+            return skip
         unit = _activate_unit(ctx.cfg, self.s)
         active = _is_active(ctx, unit)
         enabled = _is_enabled(ctx, unit)
@@ -266,19 +272,25 @@ def start_writers(ctx: Ctx, *, i_am_the_host: bool) -> list[Result]:
             return [Result(f"service {w.name}", "failed (unit file missing; run apply first)")]
     started: list[Service] = []
     for w in writers:
-        r = _systemctl(ctx, "enable", "--now", _activate_unit(ctx.cfg, w))
+        unit = _activate_unit(ctx.cfg, w)
+        r = _systemctl(ctx, "enable", "--now", unit)
         if r.returncode != 0:
-            stuck = []
-            for x in [*started, w]:
-                if _systemctl(ctx, "disable", "--now", _activate_unit(ctx.cfg, x)).returncode != 0:
-                    stuck.append(x.name)
-                if x.kind == "timer":
-                    _systemctl(ctx, "stop", _base(ctx.cfg, x) + ".service")
-            names = ", ".join(x.name for x in started) or "none"
-            tail = f"; COULD NOT roll back: {', '.join(stuck)}" if stuck else ""
-            return [Result(f"service {w.name}",
-                           f"failed (could not start {w.name}; rolled back: {names}{tail}; role stays standby)")]
-        started.append(w)
+            what = f"could not start {w.name}"
+        elif not _is_active(ctx, unit):
+            what = f"writer did not stay running: {w.name}"
+        else:
+            started.append(w)
+            continue
+        stuck = []
+        for x in [*started, w]:
+            if _systemctl(ctx, "disable", "--now", _activate_unit(ctx.cfg, x)).returncode != 0:
+                stuck.append(x.name)
+            if x.kind == "timer":
+                _systemctl(ctx, "stop", _base(ctx.cfg, x) + ".service")
+        names = ", ".join(x.name for x in started) or "none"
+        tail = f"; COULD NOT roll back: {', '.join(stuck)}" if stuck else ""
+        return [Result(f"service {w.name}",
+                       f"failed ({what}; rolled back: {names}{tail}; role stays {read_role(ctx.home)})")]
     write_role(ctx.home, "host")
     return [Result(f"service {w.name}", "running") for w in started]
 

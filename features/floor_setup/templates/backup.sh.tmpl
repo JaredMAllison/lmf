@@ -3,6 +3,10 @@
 set -eu
 REPO=$repo
 PWFILE=$pwfile
+STAMP=$stamp
 $restic -r "$$REPO" --password-file "$$PWFILE" cat config >/dev/null 2>&1 \
   || $restic -r "$$REPO" --password-file "$$PWFILE" init
-exec $restic -r "$$REPO" --password-file "$$PWFILE" backup $paths
+$restic -r "$$REPO" --password-file "$$PWFILE" backup $paths
+# Reached only when restic exited 0 (set -e): record the last success for `check`.
+mkdir -p "$$(dirname "$$STAMP")"
+touch "$$STAMP"
