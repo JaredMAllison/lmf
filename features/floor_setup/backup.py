@@ -333,12 +333,17 @@ def _parse_ts(value: str) -> datetime | None:
 
 
 def check_backup(ctx: Ctx) -> Result:
-    """Read-only. Staleness warns (decision 4: that gap is accepted); only a
-    stopped timer fails."""
+    """Read-only. The timer is probed first: a dead timer fails whatever the
+    stamp says. Only with a live timer does staleness warn (decision 4: that
+    gap is accepted)."""
     piece = "backup"
     if ctx.cfg.backup is None:
         return Result(piece, "skipped (no [backup] configured)")
     base = _unit_base(ctx.cfg)
+    t = _systemctl(ctx, "is-active", base + ".timer")
+    state = t.stdout.strip()
+    if state in ("inactive", "failed"):
+        return Result(piece, f"failed (backup timer {state})")
     r = _systemctl(ctx, "show", "-p", "ExecMainExitTimestamp", "-p", "ExecMainStatus",
                    base + ".service")
     props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
@@ -359,7 +364,4 @@ def check_backup(ctx: Ctx) -> Result:
         return Result(piece, f"warning (last successful backup {hours}h ago)")
     if ran and status != "0":
         return Result(piece, f"warning (last backup exited {status}; last success {hours}h ago)")
-    t = _systemctl(ctx, "is-active", base + ".timer")
-    if t.stdout.strip() in ("inactive", "failed"):
-        return Result(piece, "failed (backup timer not active)")
     return Result(piece, "running")

@@ -179,9 +179,12 @@ def _stamp(ctx, age_hours):
     os.utime(p, (t, t))
 
 
-def _check(tmp_path, ts, status="0", stamp_age=None):
+def _check(tmp_path, ts, status="0", stamp_age=None, timer="active"):
     tmp_path.mkdir(parents=True, exist_ok=True)
-    ctx = make(tmp_path, runner=_show(ts, status))
+    runner = _show(ts, status)
+    runner.responses[("systemctl", "--user", "is-active")] = subprocess.CompletedProcess(
+        [], 0 if timer == "active" else 3, timer + "\n", "")
+    ctx = make(tmp_path, runner=runner)
     if stamp_age is not None:
         _stamp(ctx, stamp_age)
     return backup.check_backup(ctx).state
@@ -199,6 +202,17 @@ def test_check_states(tmp_path):
     assert _check(tmp_path / "c", ran, "2") == "warning (last backup exited 2; no success recorded)"
     assert _check(tmp_path / "d", "") == "warning (backup has not run yet)"
     assert _check(tmp_path / "e", "n/a") == "warning (backup has not run yet)"
+
+
+def test_dead_timer_fails_even_when_backup_is_stale_or_never_ran(tmp_path):
+    """B1: the timer probe comes first; a dead timer must not read as a mere warning."""
+    ran = _fmt(datetime.now(timezone.utc) - timedelta(hours=80))
+    for i, timer in enumerate(("inactive", "failed")):
+        assert _check(tmp_path / f"s{i}", ran, stamp_age=72, timer=timer) == f"failed (backup timer {timer})"
+        assert _check(tmp_path / f"n{i}", "", timer=timer) == f"failed (backup timer {timer})"
+        assert _check(tmp_path / f"x{i}", ran, "2", timer=timer) == f"failed (backup timer {timer})"
+    # an active timer keeps the existing warnings
+    assert _check(tmp_path / "w", ran, stamp_age=72) == "warning (last successful backup 72h ago)"
 
 
 def test_script_touches_success_stamp_only_after_backup(tmp_path):
