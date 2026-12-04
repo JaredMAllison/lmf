@@ -201,11 +201,16 @@ class SshAliasStep:
         if not conf_stale and old == new:
             return Result(self.piece, "unchanged")
         _ssh_dir(ctx.home)
+        kh = ctx.home / ".ssh" / "known_hosts.d"
+        kh.mkdir(parents=True, exist_ok=True)
+        os.chmod(kh, 0o700)
         if conf_stale:
             _write_atomic(conf, want.encode(), 0o600)
             os.chmod(conf.parent, 0o700)
-        if old != new or not cfgf.is_file():
-            _write_atomic(cfgf, new.encode("utf-8", "surrogateescape"), 0o600)
+        if old != new or not cfgf.exists():
+            # A symlinked config (dotfiles) keeps its link: write the target.
+            target = Path(os.path.realpath(cfgf)) if cfgf.is_symlink() else cfgf
+            _write_atomic(target, new.encode("utf-8", "surrogateescape"), 0o600)
         return Result(self.piece, "installed")
 
 
