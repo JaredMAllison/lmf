@@ -1,0 +1,8 @@
+#!/bin/sh
+# Managed by lmf floor_setup. Edits are overwritten by apply.
+set -eu
+REPO=$repo
+PWFILE=$pwfile
+$restic -r "$$REPO" --password-file "$$PWFILE" cat config >/dev/null 2>&1 \
+  || $restic -r "$$REPO" --password-file "$$PWFILE" init
+exec $restic -r "$$REPO" --password-file "$$PWFILE" backup $paths

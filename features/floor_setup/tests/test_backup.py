@@ -1,0 +1,183 @@
+"""Backup tests: files are real (tmp home); network/systemd go through the runner."""
+import bz2
+import hashlib
+import os
+import platform
+import subprocess
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from features.floor_setup import backup
+from features.floor_setup.config import Backup, Config, Instance, Secret
+from features.floor_setup.core import Ctx, RecordingRunner
+
+BIN = b"#!/bin/sh\necho restic\n"
+BLOB = bz2.compress(BIN)
+SHA = hashlib.sha256(BLOB).hexdigest()
+
+
+class CurlRunner(RecordingRunner):
+    """curl 'downloads' fixed bytes into the -o path."""
+    def __init__(self, blob=BLOB, **kw):
+        super().__init__(passthrough={"git", "openssl", "ssh-keygen"}, **kw)
+        self.blob = blob
+
+    def run(self, argv, **kw):
+        if argv[0] == "curl":
+            self.calls.append(list(argv))
+            open(argv[argv.index("-o") + 1], "wb").write(self.blob)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().run(argv, **kw)
+
+
+def make(tmp_path, sha=SHA, runner=None, secret=True):
+    pw = tmp_path / "sec" / "pw"
+    if secret:
+        pw.parent.mkdir(exist_ok=True)
+        pw.write_text("TOPSECRETPW\n")
+    b = Backup("192.0.2.10", "alice", "/srv/backup/example", [tmp_path / "my vault", tmp_path / "docs"],
+               "*-*-* 02:00:00", "backup_password", "0.16.0", sha)
+    cfg = Config(instance=Instance("t", "h", "10.0.0.1"), repos=[], operators=[], services=[],
+                 secrets={"backup_password": Secret("backup_password", pw)}, backup=b, commit=None)
+    return Ctx(cfg, tmp_path, runner or CurlRunner(), dry=False)
+
+
+def run_all(ctx):
+    return [s.apply(ctx) for s in backup.backup_steps(ctx.cfg)]
+
+
+def row(rows, piece):
+    return next(r for r in rows if r.piece == piece)
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "aarch64"), reason="arch")
+def test_restic_download_verified(tmp_path):
+    ctx = make(tmp_path, sha="0" * 64)
+    r = backup.ResticStep().apply(ctx)
+    assert r.state == "failed (checksum)"
+    assert not (tmp_path / ".local/bin/restic").exists()
+    ctx = make(tmp_path)
+    assert backup.ResticStep().apply(ctx).state == "installed"
+    p = tmp_path / ".local/bin/restic"
+    assert p.read_bytes() == BIN and (p.stat().st_mode & 0o777) == 0o755
+    n = len(ctx.runner.calls)
+    assert backup.ResticStep().apply(ctx).state == "unchanged"
+    assert len(ctx.runner.calls) == n  # no second download
+
+
+def test_restic_unsupported_arch(tmp_path, monkeypatch):
+    monkeypatch.setattr(platform, "machine", lambda: "riscv64")
+    assert backup.ResticStep().apply(make(tmp_path)).state == "failed (unsupported arch riscv64)"
+
+
+def test_plan_makes_no_changes(tmp_path):
+    ctx = make(tmp_path)
+    rows = [s.plan(ctx) for s in backup.backup_steps(ctx.cfg)]
+    assert all(r.state.startswith("would change") or r.state.startswith("failed (unsupported")
+               for r in rows if r.piece != "backup script"), rows
+    assert not (tmp_path / ".ssh").exists() and not (tmp_path / ".local").exists()
+    assert not any(c[0] in ("curl", "ssh-keygen") for c in ctx.runner.calls)
+    assert ctx.runner.mutating_calls() == []
+
+
+def test_backup_key_generated_once(tmp_path):
+    ctx = make(tmp_path)
+    r1 = backup.KeyStep().apply(ctx)
+    key = str(tmp_path / ".ssh" / "lmf-backup")
+    assert ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", key] in ctx.runner.calls
+    assert r1.state == "installed"
+    assert r1.why.startswith('install on the receiving machine: restrict,command="internal-sftp" ssh-ed25519 ')
+    assert r1.why.endswith(" lmf-backup")
+    assert (tmp_path / ".ssh").stat().st_mode & 0o777 == 0o700
+    ctx.runner.calls.clear()
+    assert backup.KeyStep().apply(ctx).state == "unchanged"
+    assert ctx.runner.calls == []
+
+
+def test_ssh_alias_disables_agent(tmp_path):
+    ctx = make(tmp_path)
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    orig = "# my config\nHost box\n    User bob\n\nHost *\n    ServerAliveInterval 30\n"
+    (ssh / "config").write_text(orig)
+    assert backup.SshAliasStep().apply(ctx).state == "installed"
+    conf = (ssh / "config.d" / "lmf-backup.conf").read_text()
+    assert "IdentityAgent none" in conf and "IdentitiesOnly yes" in conf
+    assert "HostName 192.0.2.10" in conf and "User alice" in conf
+    text = (ssh / "config").read_text()
+    assert text.index(backup.INCLUDE) < text.index("Host *")
+    assert text.replace(backup.INCLUDE + "\n", "") == orig  # everything else untouched
+    assert (ssh / "config").stat().st_mode & 0o777 == 0o600
+    assert backup.SshAliasStep().apply(ctx).state == "unchanged"
+    assert (ssh / "config").read_text().count(backup.INCLUDE) == 1
+
+
+def test_ssh_include_at_top_when_no_host_star(tmp_path):
+    ctx = make(tmp_path)
+    assert backup.SshAliasStep().apply(ctx).state == "installed"
+    assert (tmp_path / ".ssh/config").read_text().startswith(backup.INCLUDE + "\n")
+
+
+def test_timer_is_persistent(tmp_path):
+    ctx = make(tmp_path)
+    assert backup.TimerStep().apply(ctx).state == "running"
+    t = (tmp_path / ".config/systemd/user/lmf-t-backup.timer").read_text()
+    assert "Persistent=true" in t and "OnCalendar=*-*-* 02:00:00" in t
+    assert ["systemctl", "--user", "enable", "--now", "lmf-t-backup.timer"] in ctx.runner.calls
+
+
+def test_password_passed_by_file(tmp_path):
+    ctx = make(tmp_path)
+    assert backup.ScriptStep().apply(ctx).state == "installed"
+    p = tmp_path / ".local/bin/lmf-backup.sh"
+    s = p.read_text()
+    assert f"--password-file \"$PWFILE\"" in s and str(tmp_path / "sec" / "pw") in s
+    assert "TOPSECRETPW" not in s
+    assert "sftp:lmf-backup:/srv/backup/example" in s
+    assert f"'{tmp_path}/my vault'" in s  # quoted for sh
+    assert p.stat().st_mode & 0o777 == 0o700
+
+
+def test_missing_secret_skips(tmp_path):
+    ctx = make(tmp_path, secret=False)
+    assert backup.ScriptStep().apply(ctx).state == "skipped (missing secret backup_password)"
+    assert backup.TimerStep().apply(ctx).state == "skipped (missing secret backup_password)"
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "aarch64"), reason="arch")
+def test_second_apply_is_idempotent(tmp_path):
+    active = subprocess.CompletedProcess([], 0, "active\n", "")
+    enabled = subprocess.CompletedProcess([], 0, "enabled\n", "")
+    ctx = make(tmp_path, runner=CurlRunner(responses={
+        ("systemctl", "--user", "is-active"): active,
+        ("systemctl", "--user", "is-enabled"): enabled}))
+    run_all(ctx)
+    ctx.runner.calls.clear()
+    rows = run_all(ctx)
+    assert ctx.runner.mutating_calls() == []
+    assert not any(c[0] in ("curl", "ssh-keygen") for c in ctx.runner.calls)
+    assert [r.state for r in rows] == ["unchanged", "unchanged", "unchanged", "unchanged", "running"]
+    assert sum("restrict,command" in r.why for r in rows) == 1
+
+
+def _show(ts, status="0"):
+    out = f"ExecMainExitTimestamp={ts}\nExecMainStatus={status}\n"
+    return CurlRunner(responses={("systemctl", "--user", "show"): subprocess.CompletedProcess([], 0, out, "")})
+
+
+def _fmt(dt):
+    return dt.strftime("%a %Y-%m-%d %H:%M:%S UTC")
+
+
+def test_check_warns_when_stale(tmp_path):
+    old = datetime.now(timezone.utc) - timedelta(hours=49, minutes=5)
+    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(old)))).state == "failed (last backup 49h ago)"
+
+
+def test_check_states(tmp_path):
+    recent = datetime.now(timezone.utc) - timedelta(hours=3)
+    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(recent)))).state == "running"
+    assert backup.check_backup(make(tmp_path, runner=_show(_fmt(recent), "2"))).state == "failed (last backup exited 2)"
+    assert backup.check_backup(make(tmp_path, runner=_show(""))).state == "warning (backup has not run yet)"
+    assert backup.check_backup(make(tmp_path, runner=_show("n/a"))).state == "warning (backup has not run yet)"

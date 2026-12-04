@@ -1,0 +1,7 @@
+# Managed by lmf floor_setup. Edits are overwritten by apply.
+[Unit]
+Description=$description
+
+[Service]
+Type=oneshot
+ExecStart=$exec_start
