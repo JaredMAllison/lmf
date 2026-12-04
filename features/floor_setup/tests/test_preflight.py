@@ -88,3 +88,42 @@ def test_missing_tool_is_failed_row(tmp_path):
     })
     rows, _ = preflight.run(_ctx(tmp_path, runner))
     assert _row(rows, "podman").state.startswith("failed (")
+
+
+def test_warnings_are_warning_not_failed(tmp_path):
+    # Default recorded responses: empty output, so linger is not "yes".
+    rows, _ = preflight.run(_ctx(tmp_path))
+    assert _row(rows, "linger").state.startswith("warning (")
+    assert not any(r.state.startswith("failed") for r in rows)
+
+
+def test_multiple_block_reasons_yield_one_row(tmp_path):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    port = s.getsockname()[1]
+    try:
+        ctx = _ctx(tmp_path, edit=lambda t: t.replace("port = 7832", f"port = {port}"))
+        rows, blocked = preflight.run(ctx)
+    finally:
+        s.close()
+    mine = [r for r in rows if r.piece == "webhook"]
+    assert len(mine) == 1
+    assert mine[0].state == f"skipped (missing secret git_token; port {port} in use)"
+
+
+def test_port_held_by_own_container_is_not_in_use(tmp_path):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen()
+    port = s.getsockname()[1]
+    runner = RecordingRunner(passthrough=set(), responses={
+        ("podman", "ps"): subprocess.CompletedProcess([], 0, "cockpit\n", ""),
+    })
+    try:
+        ctx = _ctx(tmp_path, runner, edit=lambda t: t.replace("port = 9100", f"port = {port}"))
+        rows, blocked = preflight.run(ctx)
+    finally:
+        s.close()
+    assert "cockpit" not in blocked
+    assert not any(r.piece == "cockpit" and "in use" in r.state for r in rows)
