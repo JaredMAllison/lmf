@@ -5,6 +5,7 @@ Every error is a ConfigError whose message names the section and key.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 import tomllib
 from urllib.parse import urlsplit
@@ -155,6 +156,25 @@ def _name(section: str, table: dict, key: str = "name") -> str:
     if not _NAME_RE.fullmatch(val) or val in (".", ".."):
         raise ConfigError(f"[{section}] key '{key}' = {val!r} must match [A-Za-z0-9_.-]+ and not be '.' or '..'")
     return val
+
+
+_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
+
+
+def _hostname(section: str, table: dict, key: str) -> str:
+    """A DNS hostname; it is interpolated into certs and nginx config."""
+    val = _get(section, table, key, str)
+    if len(val) > 253 or not all(_LABEL_RE.fullmatch(l) for l in val.split(".")):
+        raise ConfigError(f"[{section}] key '{key}' = {val!r} is not a valid DNS hostname")
+    return val
+
+
+def _ip(section: str, table: dict, key: str) -> str:
+    val = _get(section, table, key, str)
+    try:
+        return str(ipaddress.ip_address(val))
+    except ValueError:
+        raise ConfigError(f"[{section}] key '{key}' = {val!r} is not a valid IP address") from None
 
 
 def _path(raw: str, home: Path) -> Path:
@@ -330,8 +350,8 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     _check_keys("instance", inst, {"name", "host_name", "host_ip"})
     instance = Instance(
         name=_name("instance", inst),
-        host_name=_get("instance", inst, "host_name", str),
-        host_ip=_get("instance", inst, "host_ip", str),
+        host_name=_hostname("instance", inst, "host_name"),
+        host_ip=_ip("instance", inst, "host_ip"),
     )
 
     secrets: dict[str, Secret] = {}
