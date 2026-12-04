@@ -95,6 +95,7 @@ def test_repo_url_with_credentials_rejected(tmp_path):
     ('name = "surfacing"', 'name = "../evil"'),
     ('name = "surfacing"', 'name = "a\\nb"'),
     ('name = "surfacing"', 'name = ".."'),
+    ('name = "surfacing"', 'name = "evil\\n"'),
 ])
 def test_unit_name_path_escape_rejected(tmp_path, old, new):
     with pytest.raises(ConfigError) as e:
