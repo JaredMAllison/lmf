@@ -69,7 +69,13 @@ def _mount(path: Path, dest: str) -> str:
     return f"{p}:{dest}:ro"
 
 
-def _env(ctx: Ctx) -> dict:
+def compose_cmd(ctx: Ctx) -> list[str]:
+    """docker-compose when it runs, else `podman compose` (what preflight accepts)."""
+    r = ctx.runner.run(["docker-compose", "--version"])
+    return ["docker-compose"] if r.returncode == 0 else ["podman", "compose"]
+
+
+def env(ctx: Ctx) -> dict:
     runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
     return {**os.environ, "DOCKER_HOST": f"unix://{runtime}/podman/podman.sock"}
 
@@ -90,13 +96,19 @@ class _Shared:
         self.up_names: list[str] = []
         self.up_digest: str = ""
         self.changed_built = False
+        self.blocked: set[str] = set()      # services blocked before containers ran
+        self.tls_failed = False
         self.fronts: dict[str, str] = {}    # nginx service -> digest of conf + main conf + cert/key
 
 
 def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
+    if sh.tls_failed:
+        return "skipped (tls failed)"
     up = next((s for s in ctx.cfg.services if s.name == op.upstream), None)
     if up is None:
         return f"skipped (unknown upstream {op.upstream})"
+    if up.name in sh.blocked:
+        return f"skipped (upstream {op.upstream} blocked)"
     if up.kind == "container":
         if up.name in sh.out or up.name not in sh.refs:
             return f"skipped (upstream {op.upstream} unavailable)"
@@ -348,13 +360,13 @@ class UpStep:
             if recreate:
                 what.append("force-recreate " + " ".join(recreate))
             return Result(self.piece, "would change: " + "; ".join(what or ["record front digests"]))
-        base = ["docker-compose", "-p", project(ctx.cfg), "-f", str(compose_path(ctx))]
+        base = [*compose_cmd(ctx), "-p", project(ctx.cfg), "-f", str(compose_path(ctx))]
         calls = ([["up", "-d", *sh.up_names]] if need_up else [])
         if recreate:
             calls.append(["up", "-d", "--force-recreate", *recreate])
         ran = False
         for c in calls:
-            r = ctx.runner.run(base + c, env=_env(ctx), timeout=600)
+            r = ctx.runner.run(base + c, env=env(ctx), timeout=600)
             if r.returncode != 0:
                 tail = (r.stderr.strip().splitlines() or [f"rc {r.returncode}"])[-1][:200]
                 return Result(self.piece, f"failed (up: {tail})")
@@ -371,8 +383,9 @@ class UpStep:
         return self._go(ctx, True)
 
 
-def container_steps(cfg: Config, blocked: set[str]) -> list:
+def container_steps(cfg: Config, blocked: set[str], tls_failed: bool = False) -> list:
     sh = _Shared()
+    sh.blocked, sh.tls_failed = blocked, tls_failed
     return ([BuildStep(s, blocked, sh) for s in _container_services(cfg)]
             + [ComposeStep(sh)]
             + [NginxStep(op, sh) for op in cfg.operators]

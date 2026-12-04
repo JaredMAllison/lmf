@@ -118,7 +118,7 @@ def test_port_held_by_own_container_is_not_in_use(tmp_path):
     s.listen()
     port = s.getsockname()[1]
     runner = RecordingRunner(passthrough=set(), responses={
-        ("podman", "ps"): subprocess.CompletedProcess([], 0, "cockpit\n", ""),
+        ("podman", "ps"): subprocess.CompletedProcess([], 0, "lmf-example_cockpit_1\n", ""),
     })
     try:
         ctx = _ctx(tmp_path, runner, edit=lambda t: t.replace("port = 9100", f"port = {port}"))

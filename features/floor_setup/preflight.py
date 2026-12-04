@@ -47,10 +47,16 @@ def _port_free(port: int) -> bool:
 
 def _owned_by_floor(ctx: Ctx, svc) -> bool:
     """True when the service's own unit/container is what holds its port."""
+    from features.floor_setup import containers, units  # lazy: units imports preflight
+
     if svc.kind == "container":
+        proj = containers.project(ctx.cfg)
         r = ctx.runner.run(["podman", "ps", "--format", "{{.Names}}"])
-        return r.returncode == 0 and svc.name in r.stdout.split()
-    r = ctx.runner.run(["systemctl", "--user", "show", "-p", "MainPID", f"{svc.name}.service"])
+        return r.returncode == 0 and any(
+            n.startswith((f"{proj}_{svc.name}_", f"{proj}-{svc.name}-"))
+            for n in r.stdout.split())
+    unit = units._base(ctx.cfg, svc) + ".service"
+    r = ctx.runner.run(["systemctl", "--user", "show", "-p", "MainPID", unit])
     if r.returncode != 0:
         return False
     pid = r.stdout.strip().partition("=")[2]
