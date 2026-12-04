@@ -18,7 +18,8 @@ from features.floor_setup.config import Config, ConfigError, load_config
 from features.floor_setup.core import Ctx, Result, Runner
 
 # Preflight rows that make the whole run pointless (toolchain missing).
-FATAL_PIECES = {"python", "git", "podman", "compose", "openssl", "systemctl --user"}
+ROLE_WARNING = "warning (state file unreadable; treated as standby)"
+FATAL_PIECES = {"python", "git", "podman", "compose provider", "openssl", "systemctl --user"}
 
 
 def _blocks_dependents(r: Result) -> bool:
@@ -29,11 +30,26 @@ def _blocks_dependents(r: Result) -> bool:
     """
     return (r.state.startswith("failed")
             or r.state.startswith("skipped (missing secret")
+            or r.state.startswith("skipped (secret ")
             or r.state.startswith("skipped (repo not cloned"))
 
 
+def _crash_reason(e: Exception) -> str:
+    """One line naming the exception type; never the content of a file."""
+    if isinstance(e, UnicodeDecodeError):
+        return "UnicodeDecodeError: file is not valid UTF-8"
+    return f"{type(e).__name__}: {' '.join(str(e).split())[:200]}"
+
+
 def _run(steps: list, ctx: Ctx) -> list[Result]:
-    return [s.plan(ctx) if ctx.dry else s.apply(ctx) for s in steps]
+    """Run each step; one that raises becomes a failed row, the rest still run."""
+    out = []
+    for s in steps:
+        try:
+            out.append(s.plan(ctx) if ctx.dry else s.apply(ctx))
+        except Exception as e:  # noqa: BLE001 - the table must always print
+            out.append(Result(s.piece, f"failed ({_crash_reason(e)})"))
+    return out
 
 
 def _block_dependents(cfg: Config, blocked: set[str], why: dict[str, str],
@@ -89,6 +105,8 @@ def pipeline(ctx: Ctx) -> tuple[list[Result], bool]:
     out = list(rows)
     if any(r.piece in FATAL_PIECES and r.state.startswith("failed") for r in rows):
         return out, True
+    if state.role_unreadable(ctx.home):
+        out.append(Result("role", ROLE_WARNING))
     why: dict[str, str] = {}
     tls_failed = False
     for build in (
@@ -128,6 +146,7 @@ def check(ctx: Ctx) -> tuple[list[Result], bool]:
     if any(r.piece in FATAL_PIECES and r.state.startswith("failed") for r in rows):
         return out, True
     out += units.check_units(ctx)
+    out += containers.check_podman(ctx)
     env = containers.env(ctx)
     proj = containers.project(cfg)
     for s in cfg.services:
@@ -142,12 +161,11 @@ def check(ctx: Ctx) -> tuple[list[Result], bool]:
         else:
             out.append(Result(f"container {s.name}", "failed (container not running)"))
     # Probe only ports that should answer: a writer's port is closed by design
-    # unless this host is the host; a container's own port is never published
-    # (its operator front's tls_port is, and is probed below).
+    # unless this host is the host. A container's own port is published, so it
+    # is probed too, as is each operator front's tls_port.
     role = state.read_role(ctx.home)
     ports = [(f"port {s.port}", s.port) for s in cfg.services
-             if s.port is not None and s.kind != "container"
-             and (s.cls != "writer" or role == "host")]
+             if s.port is not None and (s.cls != "writer" or role == "host")]
     ports += [(f"port {o.tls_port}", o.tls_port) for o in cfg.operators]
     for piece, port in ports:
         out.append(Result(piece, "running") if _probe(port)
@@ -156,7 +174,10 @@ def check(ctx: Ctx) -> tuple[list[Result], bool]:
         out.append(Result("backup", "failed (backup target is this host)"))
     else:
         out.append(backup.check_backup(ctx))
-    out.append(Result("role", "installed", state.read_role(ctx.home)))
+    if state.role_unreadable(ctx.home):
+        out.append(Result("role", ROLE_WARNING))
+    else:
+        out.append(Result("role", "installed", role))
     return out, False
 
 
@@ -187,7 +208,10 @@ def main(argv: list[str] | None = None, *, runner: Runner | None = None,
     elif args.command == "start-writers":
         rows = units.start_writers(ctx, i_am_the_host=args.i_am_the_host)
     else:
+        unreadable = state.role_unreadable(home)  # stop-writers rewrites the file
         rows = units.stop_writers(ctx)
+        if unreadable:
+            rows.append(Result("role", ROLE_WARNING))
     print(report.render(rows))
     if fatal:
         print("preflight error: required tooling is missing", file=sys.stderr)

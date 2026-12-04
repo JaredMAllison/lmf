@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
 
+from features.floor_setup import preflight
 from features.floor_setup.config import Config
 from features.floor_setup.core import Ctx, Result
 from features.floor_setup.units import (
@@ -29,6 +30,11 @@ ALIAS = "lmf-backup"
 INCLUDE = "Include config.d/lmf-backup.conf"
 ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 STALE_HOURS = 48
+
+
+def success_stamp(home: Path) -> Path:
+    """Touched by the backup script after a successful `restic backup`."""
+    return home / ".local" / "state" / "lmf" / "backup-last-success"
 
 
 def _bin(home: Path) -> Path:
@@ -60,12 +66,9 @@ def _ssh_dir(home: Path) -> Path:
     return d
 
 
-def _secret_missing(ctx: Ctx) -> str | None:
-    name = ctx.cfg.backup.password_secret
-    sec = ctx.cfg.secrets.get(name)
-    if sec is None or not Path(sec.path).is_file():
-        return name
-    return None
+def _secret_problem(ctx: Ctx) -> str | None:
+    """Why the restic password cannot be used (missing or not mode 600), else None."""
+    return preflight.secret_problem(ctx.cfg, ctx.cfg.backup.password_secret)
 
 
 class ResticStep:
@@ -225,6 +228,7 @@ def _script_text(ctx: Ctx) -> str:
         restic=shlex.quote(str(_bin(ctx.home))),
         repo=shlex.quote(f"sftp:{ALIAS}:{b.target_path}"),
         pwfile=shlex.quote(str(pw)),
+        stamp=shlex.quote(str(success_stamp(ctx.home))),
         paths=" ".join(shlex.quote(str(p)) for p in b.paths))
 
 
@@ -232,9 +236,9 @@ class ScriptStep:
     piece = "backup script"
 
     def _go(self, ctx: Ctx, apply: bool) -> Result:
-        missing = _secret_missing(ctx)
-        if missing:
-            return Result(self.piece, f"skipped (missing secret {missing})")
+        problem = _secret_problem(ctx)
+        if problem:
+            return Result(self.piece, f"skipped ({problem})")
         p = _script_path(ctx.home)
         text = _script_text(ctx)
         if p.is_file() and p.read_text() == text and (p.stat().st_mode & 0o777) == 0o700:
@@ -268,9 +272,9 @@ class TimerStep:
         }
 
     def _go(self, ctx: Ctx, apply: bool) -> Result:
-        missing = _secret_missing(ctx)
-        if missing:
-            return Result(self.piece, f"skipped (missing secret {missing})")
+        problem = _secret_problem(ctx)
+        if problem:
+            return Result(self.piece, f"skipped ({problem})")
         try:
             files = self._files(ctx)
         except InvalidField as e:
@@ -329,6 +333,8 @@ def _parse_ts(value: str) -> datetime | None:
 
 
 def check_backup(ctx: Ctx) -> Result:
+    """Read-only. Staleness warns (decision 4: that gap is accepted); only a
+    stopped timer fails."""
     piece = "backup"
     if ctx.cfg.backup is None:
         return Result(piece, "skipped (no [backup] configured)")
@@ -336,15 +342,23 @@ def check_backup(ctx: Ctx) -> Result:
     r = _systemctl(ctx, "show", "-p", "ExecMainExitTimestamp", "-p", "ExecMainStatus",
                    base + ".service")
     props = dict(l.split("=", 1) for l in r.stdout.splitlines() if "=" in l)
-    ts = _parse_ts(props.get("ExecMainExitTimestamp", ""))
-    if ts is None:
-        return Result(piece, "warning (backup has not run yet)")
+    ran = _parse_ts(props.get("ExecMainExitTimestamp", "")) is not None
     status = props.get("ExecMainStatus", "0").strip() or "0"
-    if status != "0":
-        return Result(piece, f"failed (last backup exited {status})")
-    hours = int((_now() - ts).total_seconds() // 3600)
+    try:
+        success = datetime.fromtimestamp(success_stamp(ctx.home).stat().st_mtime, timezone.utc)
+    except OSError:
+        success = None
+    if success is None:
+        if not ran:
+            return Result(piece, "warning (backup has not run yet)")
+        if status != "0":
+            return Result(piece, f"warning (last backup exited {status}; no success recorded)")
+        return Result(piece, "warning (no successful backup recorded)")
+    hours = int((_now() - success).total_seconds() // 3600)
     if hours > STALE_HOURS:
-        return Result(piece, f"failed (last backup {hours}h ago)")
+        return Result(piece, f"warning (last successful backup {hours}h ago)")
+    if ran and status != "0":
+        return Result(piece, f"warning (last backup exited {status}; last success {hours}h ago)")
     t = _systemctl(ctx, "is-active", base + ".timer")
     if t.stdout.strip() in ("inactive", "failed"):
         return Result(piece, "failed (backup timer not active)")

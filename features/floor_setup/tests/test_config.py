@@ -132,3 +132,62 @@ def test_valid_host_name_accepted(tmp_path, name):
 def test_plain_ipv6_accepted(tmp_path):
     cfg = load_config(_variant(tmp_path, 'host_ip = "192.0.2.10"', 'host_ip = "2001:db8::1"'))
     assert cfg.instance.host_ip == "2001:db8::1"
+
+
+# ---- final fix wave -------------------------------------------------------
+
+def test_service_errors_name_the_entry(tmp_path):
+    """M4"""
+    p = _variant(tmp_path, 'class = "writer"               # "writer" or "standby"\n', "")
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert '[service "surfacing"]' in str(e.value) and "class" in str(e.value)
+    p = _variant(tmp_path, 'secrets = ["git_token"]', 'secrets = ["missing_secret"]')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert '[service "surfacing"]' in str(e.value)
+
+
+@pytest.mark.parametrize("old,new,needle", [
+    ('path = "~/vault"                                 # checkout', 'path = "vault"                                 # checkout', "path"),
+    ('branch = "main"                                  # branch', 'branch = "-evil"                                  # branch', "branch"),
+    ('branch = "main"                                  # branch', 'branch = "a b"                                  # branch', "branch"),
+    ('branch = "main"                                  # branch', 'branch = "a\\tb"                                  # branch', "branch"),
+])
+def test_repo_path_and_branch_validated(tmp_path, old, new, needle):
+    """M5"""
+    p = _variant(tmp_path, old, new)
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "[repo]" in str(e.value) and needle in str(e.value)
+
+
+def test_container_user_and_context_parse(tmp_path):
+    """I4, K1"""
+    p = _variant(tmp_path, 'internal_port = 8080 ', 'user = "0:0"\ncontext = "sub/dir"\ninternal_port = 8080 ')
+    c = next(s for s in load_config(p).services if s.container).container
+    assert c.user == "0:0" and c.context == "sub/dir"
+    assert next(s for s in load_config(EXAMPLE).services if s.container).container.user is None
+
+
+@pytest.mark.parametrize("key,val", [
+    ("user", "root:"), ("user", "0:0:0"), ("user", "a b"),
+    ("context", "../x"), ("context", "/abs"), ("context", "a/../b"), ("context", ""),
+])
+def test_container_user_and_context_rejected(tmp_path, key, val):
+    p = _variant(tmp_path, 'internal_port = 8080 ', f'{key} = "{val}"\ninternal_port = 8080 ')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "service.container" in str(e.value) and f"'{key}'" in str(e.value)
+    assert 'service "cockpit"' in str(e.value)
+
+
+def test_unreadable_config_is_a_config_error(tmp_path):
+    """I6"""
+    p = tmp_path / "bad.toml"
+    p.write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "UTF-8" in str(e.value)
+    with pytest.raises(ConfigError):
+        load_config(tmp_path / "missing.toml")

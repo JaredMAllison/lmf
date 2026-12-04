@@ -127,3 +127,27 @@ def test_port_held_by_own_container_is_not_in_use(tmp_path):
         s.close()
     assert "cockpit" not in blocked
     assert not any(r.piece == "cockpit" and "in use" in r.state for r in rows)
+
+
+def test_operator_htpasswd_and_backup_secret_are_mode_checked(tmp_path):
+    """I1: secrets named only by an operator / repo / backup still need mode 600."""
+    ctx = _ctx(tmp_path)
+    for name in ("alice_htpasswd", "backup_password", "git_token"):
+        p = ctx.cfg.secrets[name].path
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("x")
+        p.chmod(0o644)
+    rows, _ = preflight.run(ctx)
+    assert _row(rows, "secret alice_htpasswd").state == "skipped (secret alice_htpasswd mode 644, need 600)"
+    assert _row(rows, "secret backup_password").state == "skipped (secret backup_password mode 644, need 600)"
+    assert ctx.cfg.secrets["alice_htpasswd"].path.stat().st_mode & 0o777 == 0o644
+    ctx.cfg.secrets["alice_htpasswd"].path.chmod(0o600)
+    rows, _ = preflight.run(ctx)
+    assert not any(r.piece == "secret alice_htpasswd" for r in rows)
+
+
+def test_toolchain_row_does_not_collide_with_compose_step(tmp_path):
+    """M8"""
+    rows, _ = preflight.run(_ctx(tmp_path))
+    pieces = [r.piece for r in rows]
+    assert "compose provider" in pieces and "compose" not in pieces

@@ -187,3 +187,20 @@ def test_credential_helpers_disabled(world, tmp_path):
     subprocess.run(["git", "credential", "approve"], env=env2, text=True, check=True,
                    input="protocol=https\nhost=example.invalid\nusername=u\npassword=zzz\n\n")
     assert (tmp_path / ".git-credentials").exists()
+
+
+def test_token_wrong_mode_skips_repo_and_is_not_chmodded(world):
+    """I1"""
+    tok = world["ctx"].cfg.secrets["git_token"].path
+    tok.chmod(0o644)
+    r = step(world).apply(world["ctx"])
+    assert r.state == "skipped (secret git_token mode 644, need 600)"
+    assert not world["clone"].exists()
+    assert tok.stat().st_mode & 0o777 == 0o644
+
+
+def test_clone_separates_options_from_positionals(world):
+    """M5"""
+    step(world).apply(world["ctx"])
+    clone = next(c for c in world["ctx"].runner.calls if c[:2] == ["git", "clone"])
+    assert clone[clone.index("--") + 1] == world["repo"].url

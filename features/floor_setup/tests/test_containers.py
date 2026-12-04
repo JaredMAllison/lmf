@@ -1,12 +1,26 @@
 """Container step tests: git is real (tmp repos); podman/docker-compose go through RecordingRunner."""
 import subprocess
+from dataclasses import replace
+from pathlib import Path
 
+import pytest
 import yaml
 
 from features.floor_setup import containers
 from features.floor_setup.config import (
     Commit, Config, ContainerSpec, Instance, Operator, Repo, Secret, Service)
 from features.floor_setup.core import Ctx, RecordingRunner
+
+
+def CP(out="", rc=0):
+    return subprocess.CompletedProcess([], rc, out, "")
+
+
+PODMAN_OK = {
+    ("systemctl", "--user", "is-enabled", "podman.socket"): CP("enabled\n"),
+    ("systemctl", "--user", "is-active", "podman.socket"): CP("active\n"),
+    ("systemctl", "--user", "is-enabled", "podman-restart.service"): CP("enabled\n"),
+}
 
 
 def git(repo, *args):
@@ -30,7 +44,8 @@ def csvc(name, cls="standby", volumes=None):
                    ContainerSpec("app", "Dockerfile", 8080, volumes or []))
 
 
-def make(tmp_path, services=None, operators=None, dirty=False, htpasswd=True):
+def make(tmp_path, services=None, operators=None, dirty=False, htpasswd=True, runner=None):
+    tmp_path.mkdir(parents=True, exist_ok=True)
     repo = make_repo(tmp_path)
     if dirty:
         (repo / "Dockerfile").write_text("FROM scratch\n# edit\n")
@@ -38,6 +53,7 @@ def make(tmp_path, services=None, operators=None, dirty=False, htpasswd=True):
     sec.mkdir()
     if htpasswd:
         (sec / "htp").write_text("alice:$apr1$SECRETHASH\n")
+        (sec / "htp").chmod(0o600)
     cfg = Config(
         instance=Instance("t", "h.example", "192.0.2.10"),
         repos=[Repo("app", "u", repo, "main", "ff-only", None)],
@@ -45,7 +61,7 @@ def make(tmp_path, services=None, operators=None, dirty=False, htpasswd=True):
         services=services if services is not None else [csvc("web", volumes=["~/data:/data"])],
         secrets={"htp": Secret("htp", sec / "htp")},
         backup=None, commit=Commit(True, True))
-    return Ctx(cfg, tmp_path, RecordingRunner(), dry=False)
+    return Ctx(cfg, tmp_path, runner or RecordingRunner(responses=PODMAN_OK), dry=False)
 
 
 def run_all(ctx, blocked=None, apply=True):
@@ -100,8 +116,11 @@ def test_build_from_committed_ref_only(tmp_path):
     assert rows["container web"].state == "installed"
     build = [c for c in ctx.runner.calls if c[:2] == ["podman", "build"]]
     assert len(build) == 1
-    assert any(c[:3] == ["git", "-C", str(clean / "app")] and "archive" in c and "main" in c
-               for c in ctx.runner.calls)
+    sha = subprocess.run(["git", "-C", str(clean / "app"), "rev-parse", "main"], check=True,
+                         capture_output=True, text=True).stdout.strip()
+    archive = [c for c in ctx.runner.calls
+               if c[:3] == ["git", "-C", str(clean / "app")] and "archive" in c]
+    assert archive and archive[0][-1] == sha  # the resolved commit, not the branch name
     # context is the exported scratch copy, never the working tree
     assert str(clean / "app") not in " ".join(build[0])
 
@@ -267,3 +286,174 @@ def test_compose_cmd_falls_back_to_podman(tmp_path):
     ctx = two_containers(tmp_path)
     ctx.runner.responses[("docker-compose", "--version")] = sp.CompletedProcess([], 127, "", "")
     assert containers.compose_cmd(ctx) == ["podman", "compose"]
+
+
+# ---- final fix wave -------------------------------------------------------
+
+def _bind(ctx, **kw):
+    """A standby container service with extra container/service options."""
+    c = ContainerSpec("app", kw.get("dockerfile", "Dockerfile"), 8080, [],
+                      kw.get("user"), kw.get("context"))
+    return Service("web", "standby", "container", None, ".", "", None, False, kw.get("env", {}),
+                   None, [], kw.get("port"), c)
+
+
+def test_htpasswd_wrong_mode_skips_front_and_is_not_chmodded(tmp_path):
+    """I1: an unreferenced-by-service secret still has to be mode 600."""
+    ctx = make(tmp_path)
+    htp = tmp_path / "sec" / "htp"
+    htp.chmod(0o644)
+    rows = run_all(ctx)
+    assert rows["nginx alice"].state == "skipped (secret htp mode 644, need 600)"
+    assert "nginx-alice" not in yaml.safe_load(compose(tmp_path))["services"]
+    ups = [c for c in ctx.runner.calls if "up" in c]
+    assert ups and all("nginx-alice" not in c for c in ups)
+    assert htp.stat().st_mode & 0o777 == 0o644
+
+
+def test_published_port_maps_to_internal_port(tmp_path):
+    """I2: a container's `port` is reachable from the LAN."""
+    ctx = make(tmp_path, [_bind(None, port=9100)])
+    run_all(ctx)
+    doc = yaml.safe_load(compose(tmp_path))
+    assert doc["services"]["web"]["ports"] == ["9100:8080"]
+    ctx = make(tmp_path / "n", [csvc("web")])
+    run_all(ctx)
+    assert "ports" not in yaml.safe_load(compose(tmp_path / "n"))["services"]["web"]
+
+
+def test_apply_enables_podman_units_then_second_apply_is_silent(tmp_path):
+    """I3: socket and boot restart are set up, idempotently, and are not writers."""
+    state = {}
+
+    class Stateful(RecordingRunner):
+        def run(self, argv, **kw):
+            if argv[:3] == ["systemctl", "--user", "enable"]:
+                self.calls.append(list(argv))
+                for u in argv[3:]:
+                    if not u.startswith("--"):
+                        state[u] = True
+                return CP()
+            if argv[:3] == ["systemctl", "--user", "is-enabled"]:
+                self.calls.append(list(argv))
+                return CP("enabled\n") if state.get(argv[3]) else CP("disabled\n", 1)
+            if argv[:3] == ["systemctl", "--user", "is-active"]:
+                self.calls.append(list(argv))
+                return CP("active\n") if state.get(argv[3]) else CP("inactive\n", 3)
+            return super().run(argv, **kw)
+
+    ctx = make(tmp_path, runner=Stateful())
+    rows = run_all(ctx)
+    assert rows["podman.socket"].state == "installed"
+    assert rows["podman-restart.service"].state == "installed"
+    sysenable = [c[2:] for c in ctx.runner.calls if c[:3] == ["systemctl", "--user", "enable"]]
+    assert sysenable == [["enable", "--now", "podman.socket"], ["enable", "podman-restart.service"]]
+    ctx.runner.calls.clear()
+    rows = run_all(ctx)
+    assert rows["podman.socket"].state == "unchanged"
+    assert ctx.runner.mutating_calls() == []
+
+
+def test_plan_podman_units_would_enable_and_changes_nothing(tmp_path):
+    ctx = make(tmp_path, runner=RecordingRunner())
+    rows = run_all(ctx, apply=False)
+    assert rows["podman.socket"].state == "would change: enable --now podman.socket"
+    assert rows["podman-restart.service"].state == "would change: enable podman-restart.service"
+    assert ctx.runner.mutating_calls() == []
+
+
+def test_missing_podman_unit_fails_and_skips_containers(tmp_path):
+    ctx = make(tmp_path, runner=RecordingRunner(responses={
+        ("systemctl", "--user", "cat", "podman.socket"): CP("", 1)}))
+    rows = run_all(ctx)
+    assert rows["podman.socket"].state == "failed (podman.socket not found)"
+    assert rows["container web"].state == "skipped (podman.socket not found)"
+    assert rows["nginx alice"].state == "skipped (podman.socket not found)"
+    assert rows["containers up"].state == "skipped (podman.socket not found)"
+    assert not [c for c in ctx.runner.calls if c[:2] == ["podman", "build"]]
+    assert not [c for c in ctx.runner.mutating_calls() if "up" in c]
+
+
+def test_check_podman_rows(tmp_path):
+    ctx = make(tmp_path)
+    assert [r.state for r in containers.check_podman(ctx)] == ["running", "installed"]
+    ctx = make(tmp_path / "x", runner=RecordingRunner())
+    assert all(r.state.startswith("failed") for r in containers.check_podman(ctx))
+
+
+def test_compose_renders_user_for_secret_readability(tmp_path):
+    """I4: `user` lets a mode-600 secret be read by a non-root image."""
+    ctx = make(tmp_path, [_bind(None, user="0:0")])
+    run_all(ctx)
+    doc = yaml.safe_load(compose(tmp_path))
+    assert doc["services"]["web"]["user"] == "0:0"
+    assert "user" not in doc["services"]["nginx-alice"]
+    ctx = make(tmp_path / "n", [csvc("web")])
+    run_all(ctx)
+    assert "user" not in yaml.safe_load(compose(tmp_path / "n"))["services"]["web"]
+
+
+def test_dollar_in_compose_values_is_escaped(tmp_path):
+    """M3: docker-compose interpolates `$`; a literal one must be doubled."""
+    ctx = make(tmp_path, [_bind(None, env={"PW": "pa$word"})])
+    run_all(ctx)
+    text = compose(tmp_path)
+    assert "pa$$word" in text and "pa$word" not in text.replace("pa$$word", "")
+
+
+def _context_repo(tmp_path, monkeypatch_dockerfile="Dockerfile"):
+    ctx = make(tmp_path, [_bind(None, context="sub", dockerfile=monkeypatch_dockerfile)])
+    repo = ctx.cfg.repos[0].path
+    (repo / "sub").mkdir()
+    (repo / "sub" / "Dockerfile").write_text("FROM scratch\nCOPY x /x\n")
+    (repo / "sub" / "x").write_text("x")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "sub")
+    return ctx
+
+
+def test_build_context_is_subdirectory_of_the_archive(tmp_path):
+    """K1: Dockerfile COPYs are relative to the subdirectory, not the repo root."""
+    ctx = _context_repo(tmp_path)
+    seen = {}
+
+    class Spy(RecordingRunner):
+        def run(self, argv, **kw):
+            if argv[:2] == ["podman", "build"]:
+                ctxdir = Path(argv[-1])
+                seen["ctx"] = ctxdir.name
+                seen["files"] = sorted(p.name for p in ctxdir.iterdir())
+                seen["dockerfile"] = Path(argv[argv.index("-f") + 1])
+            return super().run(argv, **kw)
+
+    ctx.runner = Spy(responses=PODMAN_OK)
+    rows = run_all(ctx)
+    assert rows["container web"].state == "installed"
+    assert seen["ctx"] == "sub" and seen["files"] == ["Dockerfile", "x"]
+    assert seen["dockerfile"].name == "Dockerfile" and seen["dockerfile"].parent.name == "sub"
+
+
+def test_missing_build_context_fails(tmp_path):
+    ctx = make(tmp_path, [_bind(None, context="nope")])
+    rows = run_all(ctx)
+    assert rows["container web"].state == "failed (build context nope not in repo)"
+
+
+def test_changing_context_or_dockerfile_rebuilds_same_commit(tmp_path):
+    ctx = _context_repo(tmp_path)
+    assert run_all(ctx)["container web"].state == "installed"
+    assert run_all(ctx)["container web"].state == "unchanged"
+    repo = ctx.cfg.repos[0].path
+    (repo / "sub" / "Other").write_text("FROM scratch\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "other")
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "main"], capture_output=True,
+                          text=True).stdout.strip()
+    # Pretend the image for the new commit was already built, so only the
+    # build spec (dockerfile) differs from what the stamp recorded.
+    stamp = containers.read_stamp(tmp_path)
+    stamp["built"]["web"] = head
+    containers.write_stamp(tmp_path, stamp)
+    ctx.cfg = replace(ctx.cfg, services=[_bind(None, context="sub", dockerfile="Other")])
+    assert run_all(ctx)["container web"].state == "installed"
+    assert run_all(ctx)["container web"].state == "unchanged"

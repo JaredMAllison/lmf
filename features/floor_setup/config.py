@@ -49,6 +49,8 @@ class ContainerSpec:
     dockerfile: str
     internal_port: int
     volumes: list[str]
+    user: str | None = None      # compose `user:`; "0:0" is the host user under rootless Podman
+    context: str | None = None   # build-context subdirectory of the exported repo
 
 
 @dataclass(frozen=True)
@@ -216,11 +218,21 @@ def _parse_repo(t: dict, home: Path) -> Repo:
     if parts.scheme in ("http", "https") and (parts.username or parts.password or "@" in parts.netloc):
         raise ConfigError(
             "[repo] key 'url' must not embed credentials; use token_secret instead")
+    raw_path = _get("repo", t, "path", str)
+    if not (raw_path.startswith(("/", "~/")) or raw_path == "~"):
+        raise ConfigError(
+            f"[repo] key 'path' = {raw_path!r} must be absolute or start with '~/'")
+    branch = _get("repo", t, "branch", str)
+    if (not branch or branch.startswith("-")
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in branch)):
+        raise ConfigError(
+            f"[repo] key 'branch' = {branch!r} must not be empty, start with '-', "
+            "or contain whitespace or control characters")
     return Repo(
         name=_name("repo", t),
         url=url,
-        path=_path(_get("repo", t, "path", str), home),
-        branch=_get("repo", t, "branch", str),
+        path=_path(raw_path, home),
+        branch=branch,
         follow=_choice("repo", t, "follow", ("ff-only", "none")),
         token_secret=_get("repo", t, "token_secret", str, None),
     )
@@ -237,12 +249,27 @@ def _parse_operator(t: dict) -> Operator:
 
 
 def _parse_container(t: dict) -> ContainerSpec:
-    _check_keys("service.container", t, {"build_repo", "dockerfile", "internal_port", "volumes"})
+    _check_keys("service.container", t,
+                {"build_repo", "dockerfile", "internal_port", "volumes", "user", "context"})
+    user = _get("service.container", t, "user", str, None)
+    if user is not None and not (re.fullmatch(r"\d+(:\d+)?", user) or _NAME_RE.fullmatch(user)):
+        raise ConfigError(
+            f"[service.container] key 'user' = {user!r} must be uid[:gid] digits or a name "
+            "matching [A-Za-z0-9_.-]+")
+    context = _get("service.container", t, "context", str, None)
+    if context is not None:
+        parts = Path(context).parts
+        if (not context or context.startswith("/") or ".." in parts
+                or any(ord(c) < 32 or ord(c) == 127 for c in context)):
+            raise ConfigError(
+                "[service.container] key 'context' must be a relative subdirectory without '..'")
     return ContainerSpec(
         build_repo=_get("service.container", t, "build_repo", str),
         dockerfile=_get("service.container", t, "dockerfile", str),
         internal_port=_port("service.container", t, "internal_port"),
         volumes=_str_list("service.container", t, "volumes", []),
+        user=user,
+        context=context,
     )
 
 
@@ -253,6 +280,20 @@ _SERVICE_KEYS = {
 
 
 def _parse_service(t: dict) -> Service:
+    """Parse one [[service]]; any error names the entry once its name is known."""
+    try:
+        return _parse_service_entry(t)
+    except ConfigError as e:
+        name = t.get("name")
+        msg = str(e)
+        if not isinstance(name, str) or 'service "' in msg:
+            raise
+        if msg.startswith("[service]"):
+            raise ConfigError(f'[service "{name}"]' + msg[len("[service]"):]) from None
+        raise ConfigError(f'{msg} (service "{name}")') from None
+
+
+def _parse_service_entry(t: dict) -> Service:
     _check_keys("service", t, _SERVICE_KEYS)
     kind = _choice("service", t, "kind", ("unit", "timer", "container"))
     env = _get("service", t, "env", dict, {})
@@ -326,14 +367,16 @@ def _validate_references(cfg: Config) -> None:
                 f"[operator] key 'upstream' = '{o.upstream}' is not a defined container service")
         need_secret("operator", "htpasswd_secret", o.htpasswd_secret)
     for s in cfg.services:
+        where = f'service "{s.name}"'
         if s.repo is not None and s.repo not in repos:
-            raise ConfigError(f"[service] key 'repo' refers to undefined repo '{s.repo}'")
+            raise ConfigError(f"[{where}] key 'repo' refers to undefined repo '{s.repo}'")
         if s.container is not None and s.container.build_repo not in repos:
             raise ConfigError(
-                f"[service.container] key 'build_repo' refers to undefined repo '{s.container.build_repo}'")
-        need_secret("service", "env_file_secret", s.env_file_secret)
+                f"[service.container] key 'build_repo' refers to undefined repo "
+                f"'{s.container.build_repo}' ({where})")
+        need_secret(where, "env_file_secret", s.env_file_secret)
         for name in s.secrets:
-            need_secret("service", "secrets", name)
+            need_secret(where, "secrets", name)
     if cfg.backup is not None:
         need_secret("backup", "password_secret", cfg.backup.password_secret)
 
@@ -342,7 +385,13 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     """Parse and validate the TOML at `path`; `~` expands against `home`."""
     home = Path.home() if home is None else home
     try:
-        raw = tomllib.loads(Path(path).read_text())
+        text = Path(path).read_text()
+    except UnicodeDecodeError:
+        raise ConfigError("config file is not valid UTF-8") from None
+    except OSError as e:
+        raise ConfigError(f"cannot read config: {e.strerror or type(e).__name__}") from None
+    try:
+        raw = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"invalid TOML: {e}") from e
 
