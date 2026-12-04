@@ -1,0 +1,14 @@
+# Managed by floor_setup. Do not edit.
+# Workers run as root: under rootless Podman that is the unprivileged host user,
+# which alone can read the 0600 htpasswd secret; the file is never chmod'ed.
+user root;
+worker_processes auto;
+pid /tmp/nginx.pid;
+events {
+    worker_connections 256;
+}
+http {
+    access_log /dev/stdout;
+    error_log /dev/stderr warn;
+    include /etc/nginx/conf.d/*.conf;
+}

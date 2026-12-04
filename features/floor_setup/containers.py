@@ -47,6 +47,10 @@ def nginx_conf_path(ctx: Ctx, op: Operator) -> Path:
     return ctx.home / ".config" / "lmf" / "nginx" / f"{op.name}.conf"
 
 
+def nginx_main_path(ctx: Ctx) -> Path:
+    return ctx.home / ".config" / "lmf" / "nginx" / "nginx.conf"
+
+
 def _q(value: str) -> str:
     """YAML double-quoted scalar (JSON strings are valid YAML)."""
     if any(ord(c) < 32 or ord(c) == 127 for c in value):
@@ -86,6 +90,7 @@ class _Shared:
         self.up_names: list[str] = []
         self.up_digest: str = ""
         self.changed_built = False
+        self.fronts: dict[str, str] = {}    # nginx service -> digest of conf + main conf + cert/key
 
 
 def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
@@ -155,7 +160,8 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
     for op in cfg.operators:
         if _front_skip(ctx, sh, op):
             continue
-        vols = [_mount(nginx_conf_path(ctx, op), "/etc/nginx/conf.d/default.conf"),
+        vols = [_mount(nginx_main_path(ctx), "/etc/nginx/nginx.conf"),
+                _mount(nginx_conf_path(ctx, op), "/etc/nginx/conf.d/default.conf"),
                 _mount(cfg.secrets[op.htpasswd_secret].path, "/etc/nginx/htpasswd"),
                 _mount(crt, "/etc/nginx/tls/server.crt"),
                 _mount(key, "/etc/nginx/tls/server.key")]
@@ -300,7 +306,17 @@ class NginxStep:
             text = _render_nginx(ctx, self.op)
         except ValueError as e:
             return Result(self.piece, f"failed ({e})")
-        return _write(nginx_conf_path(ctx, self.op), text, self.piece, apply)
+        main = (TEMPLATES / "nginx" / "nginx.conf.tmpl").read_text()
+        crt, key = server_cert_paths(ctx)
+        h = hashlib.sha256()
+        for part in (text.encode(), main.encode(),
+                     crt.read_bytes() if crt.is_file() else b"",
+                     key.read_bytes() if key.is_file() else b""):
+            h.update(hashlib.sha256(part).digest())
+        self.sh.fronts[f"nginx-{self.op.name}"] = h.hexdigest()
+        a = _write(nginx_main_path(ctx), main, self.piece, apply)
+        b = _write(nginx_conf_path(ctx, self.op), text, self.piece, apply)
+        return b if b.state != "unchanged" else a
 
     def plan(self, ctx: Ctx) -> Result:
         return self._go(ctx, False)
@@ -319,20 +335,34 @@ class UpStep:
         sh = self.sh
         if not sh.up_names or not sh.compose_text:
             return Result(self.piece, "unchanged")
-        # The digest folds in image tags, so a new build changes it too.
-        if read_stamp(ctx.home)["up"] == sh.up_digest:
+        stamp = read_stamp(ctx.home)
+        old = stamp.get("fronts", {})
+        # Compose does not recreate a container when only a mounted file changed.
+        recreate = [n for n, d in sorted(sh.fronts.items())
+                    if n in sh.up_names and n in old and old[n] != d]
+        need_up = stamp["up"] != sh.up_digest
+        if not need_up and not recreate and all(old.get(n) == d for n, d in sh.fronts.items()):
             return Result(self.piece, "unchanged")
         if not apply:
-            return Result(self.piece, "would change: up -d " + " ".join(sh.up_names))
-        r = ctx.runner.run(["docker-compose", "-p", project(ctx.cfg), "-f", str(compose_path(ctx)),
-                            "up", "-d", *sh.up_names], env=_env(ctx), timeout=600)
-        if r.returncode != 0:
-            tail = (r.stderr.strip().splitlines() or [f"rc {r.returncode}"])[-1][:200]
-            return Result(self.piece, f"failed (up: {tail})")
-        stamp = read_stamp(ctx.home)
+            what = ["up -d " + " ".join(sh.up_names)] if need_up else []
+            if recreate:
+                what.append("force-recreate " + " ".join(recreate))
+            return Result(self.piece, "would change: " + "; ".join(what or ["record front digests"]))
+        base = ["docker-compose", "-p", project(ctx.cfg), "-f", str(compose_path(ctx))]
+        calls = ([["up", "-d", *sh.up_names]] if need_up else [])
+        if recreate:
+            calls.append(["up", "-d", "--force-recreate", *recreate])
+        ran = False
+        for c in calls:
+            r = ctx.runner.run(base + c, env=_env(ctx), timeout=600)
+            if r.returncode != 0:
+                tail = (r.stderr.strip().splitlines() or [f"rc {r.returncode}"])[-1][:200]
+                return Result(self.piece, f"failed (up: {tail})")
+            ran = True
         stamp["up"] = sh.up_digest
+        stamp["fronts"] = {n: d for n, d in sh.fronts.items() if n in sh.up_names}
         write_stamp(ctx.home, stamp)
-        return Result(self.piece, "running")
+        return Result(self.piece, "running" if ran else "unchanged")
 
     def plan(self, ctx: Ctx) -> Result:
         return self._go(ctx, False)
