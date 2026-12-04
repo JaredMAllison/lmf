@@ -18,6 +18,7 @@ Full inventory of features, skills, and memory types. Each entry tagged:
 | household | Plain-text household ledger for a shared extension vault: bills, reconciliation, bulletin, forecast | [universal] |
 | Private vault | Personal content fully isolated from ambient context | [universal] |
 | Session map | One Markdown file per chat: done, now, open, parked. Read, not reconstructed; survives clears and crashes; swept to the inbox at day close | [universal] |
+| clone_follow | Timer that fast-forwards an authoring clone's `main` ref from the shared remote; never touches the working tree; divergence fails loudly | [universal] |
 
 ## Lifecycle Scripts
 
