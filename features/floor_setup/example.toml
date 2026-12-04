@@ -67,7 +67,7 @@ class = "standby"
 kind = "container"
 repo = "cockpit"
 command = "serve"
-port = 9100                   # optional: published to the LAN as <port>:<internal_port>
+# no `port` here: an operator upstream is reached through its TLS front, so publishing it would bypass auth
 [service.container]
 build_repo = "cockpit"         # repo to build the image from
 dockerfile = "Dockerfile"      # path within build_repo

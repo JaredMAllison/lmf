@@ -67,6 +67,25 @@ def test_upstream_must_be_container(tmp_path):
     assert "webhook" in str(e.value)
 
 
+def test_operator_upstream_must_not_publish_a_port(tmp_path):
+    """B2: publishing the upstream would bypass its TLS front (auth)."""
+    p = _variant(tmp_path, 'command = "serve"\n', 'command = "serve"\nport = 9100\n')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    msg = str(e.value)
+    assert 'service "cockpit"' in msg and "key 'port'" in msg and "TLS front" in msg
+
+
+def test_non_upstream_container_may_publish_a_port(tmp_path):
+    text = EXAMPLE.read_text()
+    extra = ('\n[[service]]\nname = "other"\nclass = "standby"\nkind = "container"\n'
+             'repo = "cockpit"\ncommand = "serve"\nport = 9101\n[service.container]\n'
+             'build_repo = "cockpit"\ndockerfile = "Dockerfile"\ninternal_port = 8081\n')
+    p = tmp_path / "cfg.toml"
+    p.write_text(text + extra)
+    assert [s.port for s in load_config(p).services if s.name == "other"] == [9101]
+
+
 def test_ports_must_be_unprivileged(tmp_path):
     p = _variant(tmp_path, "tls_port = 9443", "tls_port = 443")
     with pytest.raises(ConfigError) as e:
