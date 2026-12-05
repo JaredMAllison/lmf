@@ -8,9 +8,11 @@ Design: `docs/superpowers/specs/2026-11-17-community-project-design.md`.
 
 ## What's on the board
 
+Tasks move through Kanban columns: **To Do → In Progress → Done**. (The data model still stores `status: open` plus `claimed_by`; In Progress is an open task someone has started.)
+
 | Tile | What it's for |
 |---|---|
-| **Pick one** | Open tasks nobody has claimed, oldest first, with one-tap "I'll do it". Also lists what *you* are on. |
+| **To Do** | Tasks nobody has started, oldest first, with one-tap **Start** (moves it to In Progress). Also lists *your* In Progress. |
 | **Areas & reviews** | Each area's progress and pass state. Reviews open once every task in the area is done. Anyone who claimed or finished a task in an area can't review it. One passing review passes the area; a later fail un-passes it; new or reopened work clears earlier reviews. |
 | **Tasks** | Everything, grouped by area: claim, let go, done, edit, move, archive. |
 | **Open questions** | Ask, answer, resolve. |
