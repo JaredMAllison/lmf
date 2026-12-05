@@ -358,6 +358,8 @@ def _parse_service_entry(t: dict) -> Service:
         raise ConfigError(
             "[service] key 'bind' needs 'bind_env' for kind = \"unit\" "
             "(the env var the service reads its addresses from)")
+    if "bind" in t and kind == "container" and _get("service", t, "port", int, None) is None:
+        raise ConfigError("[service] key 'bind' needs 'port' for kind = \"container\" (nothing is published without it)")
     if bind_env is not None and kind != "unit":
         raise ConfigError("[service] key 'bind_env' is only valid for kind = \"unit\"")
     return Service(
