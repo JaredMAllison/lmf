@@ -174,6 +174,47 @@ class PodmanUnitStep:
         return self._go(ctx, True)
 
 
+WAIT_DROPIN = "lmf-wait-for-network.conf"
+
+
+def wait_dropin_path(ctx: Ctx) -> Path:
+    return ctx.home / ".config" / "systemd" / "user" / f"{PODMAN_RESTART}.d" / WAIT_DROPIN
+
+
+class NetworkWaitStep:
+    """Make podman-restart wait for a default route before starting containers.
+
+    A user systemd instance's network-online.target does not wait for the
+    system network, so at boot the containers can start before the host has
+    an address; rootless Podman then never maps host.containers.internal and
+    every host call from a container times out (deck, 2026-12-05). The drop-in
+    is written only when it differs, followed by this step's own daemon-reload.
+    """
+    piece = "podman-restart network wait"
+
+    def __init__(self, sh: "_Shared"):
+        self.sh = sh
+
+    def _go(self, ctx: Ctx, apply: bool) -> Result:
+        from features.floor_setup.units import _systemctl
+        if self.sh.podman_failed:
+            return Result(self.piece, f"skipped ({self.sh.podman_failed})")
+        text = (TEMPLATES / "systemd" / "podman-restart-wait.conf").read_text()
+        r = _write(wait_dropin_path(ctx), text, self.piece, apply)
+        if r.state != "installed":
+            return r
+        rr = _systemctl(ctx, "daemon-reload")
+        if rr.returncode != 0:
+            return Result(self.piece, f"failed (daemon-reload rc {rr.returncode})")
+        return r
+
+    def plan(self, ctx: Ctx) -> Result:
+        return self._go(ctx, False)
+
+    def apply(self, ctx: Ctx) -> Result:
+        return self._go(ctx, True)
+
+
 def _image(cfg: Config, s: Service, commit: str) -> str:
     return f"localhost/{project(cfg)}-{s.name}:{commit[:12]}"
 
@@ -516,7 +557,8 @@ class UpStep:
 def container_steps(cfg: Config, blocked: set[str], tls_failed: bool = False) -> list:
     sh = _Shared()
     sh.blocked, sh.tls_failed = blocked, tls_failed
-    return ([PodmanUnitStep(PODMAN_SOCKET, True, sh), PodmanUnitStep(PODMAN_RESTART, False, sh)]
+    return ([PodmanUnitStep(PODMAN_SOCKET, True, sh), PodmanUnitStep(PODMAN_RESTART, False, sh),
+             NetworkWaitStep(sh)]
             + [BuildStep(s, blocked, sh) for s in _container_services(cfg)]
             + [ComposeStep(sh)]
             + [NginxStep(op, sh) for op in cfg.operators]
