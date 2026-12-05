@@ -23,6 +23,7 @@ class Instance:
     name: str
     host_name: str
     host_ip: str
+    wait_for_address: str | None = None   # IPv4 podman-restart waits for at boot
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,7 @@ class Operator:
     tls_port: int
     upstream: str
     htpasswd_secret: str
+    bind: tuple[str, ...] = ("0.0.0.0",)  # host addresses the TLS port is published on
 
 
 @dataclass(frozen=True)
@@ -68,6 +70,8 @@ class Service:
     secrets: list[str]
     port: int | None
     container: ContainerSpec | None
+    bind: tuple[str, ...] = ("0.0.0.0",)  # host addresses the service listens on
+    bind_env: str | None = None           # unit only: env var that receives the bind list
 
 
 @dataclass(frozen=True)
@@ -181,6 +185,39 @@ def _ip(section: str, table: dict, key: str) -> str:
         raise ConfigError(f"[{section}] key '{key}' = {val!r} is not a valid IP address") from None
 
 
+def _bind(section: str, table: dict) -> tuple[str, ...]:
+    """A non-empty, duplicate-free list of IP literals (no scope ids)."""
+    if "bind" not in table:
+        return ("0.0.0.0",)
+    out: list[str] = []
+    for item in _str_list(section, table, "bind"):
+        try:
+            if "%" in item:
+                raise ValueError("scope id")
+            addr = str(ipaddress.ip_address(item))
+        except ValueError:
+            raise ConfigError(
+                f"[{section}] key 'bind' item {item!r} is not a valid IP address") from None
+        if addr in out:
+            raise ConfigError(f"[{section}] key 'bind' lists '{addr}' more than once")
+        out.append(addr)
+    if not out:
+        raise ConfigError(f"[{section}] key 'bind' must list at least one address")
+    return tuple(out)
+
+
+_BIND_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _wait_address(table: dict) -> str | None:
+    if "wait_for_address" not in table:
+        return None
+    val = _ip("instance", table, "wait_for_address")
+    if ipaddress.ip_address(val).version != 4:
+        raise ConfigError("[instance] key 'wait_for_address' must be an IPv4 address")
+    return val
+
+
 def _path(raw: str, home: Path) -> Path:
     if raw == "~":
         return home
@@ -239,12 +276,13 @@ def _parse_repo(t: dict, home: Path) -> Repo:
 
 
 def _parse_operator(t: dict) -> Operator:
-    _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret"})
+    _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret", "bind"})
     return Operator(
         name=_name("operator", t),
         tls_port=_port("operator", t, "tls_port"),
         upstream=_get("operator", t, "upstream", str),
         htpasswd_secret=_get("operator", t, "htpasswd_secret", str),
+        bind=_bind("operator", t),
     )
 
 
@@ -275,7 +313,7 @@ def _parse_container(t: dict) -> ContainerSpec:
 
 _SERVICE_KEYS = {
     "name", "class", "kind", "repo", "workdir", "command", "schedule", "venv",
-    "env", "env_file_secret", "secrets", "port", "container",
+    "env", "env_file_secret", "secrets", "port", "container", "bind", "bind_env",
 }
 
 
@@ -310,6 +348,18 @@ def _parse_service_entry(t: dict) -> Service:
     workdir = _get("service", t, "workdir", str, ".")
     if ".." in Path(workdir).parts:
         raise ConfigError("[service] key 'workdir' must not contain '..' components")
+    bind = _bind("service", t)
+    bind_env = _get("service", t, "bind_env", str, None)
+    if bind_env is not None and not _BIND_ENV_RE.fullmatch(bind_env):
+        raise ConfigError(f"[service] key 'bind_env' = {bind_env!r} must match [A-Za-z_][A-Za-z0-9_]*")
+    if "bind" in t and kind == "timer":
+        raise ConfigError("[service] key 'bind' is not valid for kind = \"timer\"")
+    if "bind" in t and kind == "unit" and bind_env is None:
+        raise ConfigError(
+            "[service] key 'bind' needs 'bind_env' for kind = \"unit\" "
+            "(the env var the service reads its addresses from)")
+    if bind_env is not None and kind != "unit":
+        raise ConfigError("[service] key 'bind_env' is only valid for kind = \"unit\"")
     return Service(
         name=_name("service", t),
         cls=_choice("service", t, "class", ("writer", "standby")),
@@ -324,6 +374,8 @@ def _parse_service_entry(t: dict) -> Service:
         secrets=_str_list("service", t, "secrets", []),
         port=_port("service", t, "port", None),
         container=container,
+        bind=bind,
+        bind_env=bind_env,
     )
 
 
@@ -403,11 +455,12 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     _check_keys("config", raw, {"instance", "repo", "operator", "service", "secret", "backup", "commit"})
 
     inst = _single(raw, "instance", True)
-    _check_keys("instance", inst, {"name", "host_name", "host_ip"})
+    _check_keys("instance", inst, {"name", "host_name", "host_ip", "wait_for_address"})
     instance = Instance(
         name=_name("instance", inst),
         host_name=_hostname("instance", inst, "host_name"),
         host_ip=_ip("instance", inst, "host_ip"),
+        wait_for_address=_wait_address(inst),
     )
 
     secrets: dict[str, Secret] = {}
