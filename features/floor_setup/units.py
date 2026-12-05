@@ -92,6 +92,10 @@ def _render(ctx: Ctx, s: Service) -> dict[str, str]:
             raise InvalidField("invalid character in env key")
         v = v.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
         env_lines.append(f'Environment="{k}={v}"')
+    if s.bind_env:
+        if not _ENV_KEY.match(s.bind_env):
+            raise InvalidField("invalid character in bind_env")
+        env_lines.append(f'Environment="{s.bind_env}={",".join(s.bind)}"')
     if s.env_file_secret:
         sec = cfg.secrets.get(s.env_file_secret)
         if sec is None:
