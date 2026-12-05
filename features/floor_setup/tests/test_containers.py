@@ -500,3 +500,58 @@ def test_missing_bind_source_outside_home_fails_not_created(tmp_path):
     rows = run_all(ctx)
     assert rows["compose"].state == f"failed (bind mount source missing: {outside})"
     assert not outside.exists()
+
+
+# --- podman-restart waits for the network at boot -------------------------
+# In a user systemd instance network-online.target does not wait for the system
+# network, so podman-restart can start containers before Wi-Fi has an address.
+# Rootless Podman then never forms host.containers.internal, and every container
+# that calls a host service (the cockpit -> Marlin) times out until restarted.
+# Witnessed on the deck 2026-12-05: containers at 9.3 s, wlan0 up at 16.9 s.
+
+WAIT_DROPIN = ".config/systemd/user/podman-restart.service.d/lmf-wait-for-network.conf"
+
+
+def test_apply_installs_network_wait_dropin_and_reloads_once(tmp_path):
+    ctx = make(tmp_path)
+    rows = run_all(ctx)
+    assert rows["podman-restart network wait"].state == "installed"
+    text = (tmp_path / WAIT_DROPIN).read_text()
+    assert "[Service]" in text
+    assert "ExecStartPre=" in text and "route show default" in text
+    reloads = [c for c in ctx.runner.calls if c[:3] == ["systemctl", "--user", "daemon-reload"]]
+    assert len(reloads) == 1
+
+
+def test_network_wait_second_apply_changes_nothing(tmp_path):
+    ctx = make(tmp_path)
+    run_all(ctx)
+    ctx.runner.calls.clear()
+    rows = run_all(ctx)
+    assert rows["podman-restart network wait"].state == "unchanged"
+    assert not [c for c in ctx.runner.calls if c[:3] == ["systemctl", "--user", "daemon-reload"]]
+
+
+def test_plan_network_wait_writes_nothing(tmp_path):
+    ctx = make(tmp_path)
+    rows = run_all(ctx, apply=False)
+    assert rows["podman-restart network wait"].state == "would change: write lmf-wait-for-network.conf"
+    assert not (tmp_path / WAIT_DROPIN).exists()
+    assert ctx.runner.mutating_calls() == []
+
+
+def test_network_wait_skipped_when_podman_unit_missing(tmp_path):
+    ctx = make(tmp_path, runner=RecordingRunner(responses={
+        **PODMAN_OK,
+        ("systemctl", "--user", "is-enabled", "podman-restart.service"): CP("", 1),
+        ("systemctl", "--user", "cat", "podman-restart.service"): CP("", 1)}))
+    rows = run_all(ctx)
+    assert rows["podman-restart network wait"].state == "skipped (podman-restart.service not found)"
+    assert not (tmp_path / WAIT_DROPIN).exists()
+
+
+def test_network_wait_reload_failure_is_reported(tmp_path):
+    ctx = make(tmp_path, runner=RecordingRunner(responses={
+        **PODMAN_OK, ("systemctl", "--user", "daemon-reload"): CP("", 1)}))
+    rows = run_all(ctx)
+    assert rows["podman-restart network wait"].state == "failed (daemon-reload rc 1)"
