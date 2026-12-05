@@ -236,7 +236,7 @@ function mineStrip() {
   if (!state.name) return null;
   const mine = live("task").filter((t) => t.status === "open" && t.claimed_by && norm(t.claimed_by) === norm(state.name));
   if (!mine.length) return null;
-  return el("ul", { class: "more" }, el("li", {}, el("strong", { text: "You're on" })), mine.map((t) =>
+  return el("ul", { class: "more" }, el("li", {}, el("strong", { text: "Your In Progress" })), mine.map((t) =>
     el("li", {}, el("span", { text: `${t.text} · ${areaName(t.area_id)}` }),
       el("button", { type: "button", class: "small", text: "Done", onclick: () => sendOp("complete", { id: t.id }) }))));
 }
@@ -245,19 +245,19 @@ function pickTile() {
   const open = live("task").filter((t) => t.status === "open" && !t.claimed_by);
   if (!open.length) {
     const left = live("task").filter((t) => t.status === "open").length;
-    return tile("pick", "Pick one", null, [
-      el("p", { class: "empty", text: left ? `Every open task is claimed (${left} in progress). Check Areas for something to review.` : "Every task is done. Check Areas for something to review." }),
+    return tile("pick", "To Do", null, [
+      el("p", { class: "empty", text: left ? `Nothing left in To Do (${left} In Progress). Check Areas for something to review.` : "Everything is Done. Check Areas for something to review." }),
       mineStrip(),
     ], "pick");
   }
   const [first, ...rest] = open;
-  return tile("pick", "Pick one", open.length, [
+  return tile("pick", "To Do", open.length, [
     el("p", { class: "next", text: first.text }),
     el("p", { class: "where", text: areaName(first.area_id) }),
-    el("button", { type: "button", class: "primary", text: "I'll do it", onclick: () => sendOp("claim", { id: first.id }) }),
+    el("button", { type: "button", class: "primary", text: "Start", onclick: () => sendOp("claim", { id: first.id }) }),
     rest.length ? el("ul", { class: "more" }, rest.slice(0, 6).map((t) =>
       el("li", {}, el("span", { text: `${t.text} · ${areaName(t.area_id)}` }),
-        el("button", { type: "button", class: "small", text: "I'll do it", onclick: () => sendOp("claim", { id: t.id }) })))) : null,
+        el("button", { type: "button", class: "small", text: "Start", onclick: () => sendOp("claim", { id: t.id }) })))) : null,
     mineStrip(),
   ], "pick");
 }
@@ -323,7 +323,7 @@ function areasTile() {
 function taskRow(t) {
   const done = t.status === "done";
   const mine = t.claimed_by && state.name && norm(t.claimed_by) === norm(state.name);
-  const who = done ? `Done by ${t.done_by}` : t.claimed_by ? `${t.claimed_by} is on it` : "Unclaimed";
+  const who = done ? `Done · ${t.done_by}` : t.claimed_by ? `In Progress · ${t.claimed_by}` : "To Do";
   return el("li", { class: `item ${done ? "done" : ""} ${t.archived ? "archived" : ""}` },
     el("div", { class: "line" },
       el("button", {
@@ -333,8 +333,8 @@ function taskRow(t) {
       }),
       el("div", { class: "text" }, el("div", { text: t.text }), el("div", { class: "meta", text: who }))),
     el("div", { class: "actions" },
-      !done && !t.archived && !t.claimed_by ? el("button", { type: "button", class: "small", text: "I'll do it", onclick: () => sendOp("claim", { id: t.id }) }) : null,
-      !done && !t.archived && t.claimed_by ? el("button", { type: "button", class: "small", text: mine ? "Let go" : "Unclaim", onclick: () => sendOp("unclaim", { id: t.id }) }) : null,
+      !done && !t.archived && !t.claimed_by ? el("button", { type: "button", class: "small", text: "Start", onclick: () => sendOp("claim", { id: t.id }) }) : null,
+      !done && !t.archived && t.claimed_by ? el("button", { type: "button", class: "small", text: "Back to To Do", onclick: () => sendOp("unclaim", { id: t.id }) }) : null,
       editBtn(t, "text"),
       el("button", {
         type: "button", class: "small", text: "Move",
@@ -392,11 +392,12 @@ async function addTask(text, areaChoice) {
 function tasksTile() {
   const tasks = ofKind("task", "tasks");
   const groups = [...live("area").map((a) => [a.id, a.name]), [null, "No area"]];
-  const openCount = live("task").filter((t) => t.status === "open").length;
+  const todo = live("task").filter((t) => t.status === "open" && !t.claimed_by).length;
+  const doing = live("task").filter((t) => t.status === "open" && t.claimed_by).length;
   const select = el("select", { "aria-label": "Area", "data-key": "add-task-area" },
     groups.map(([id, name]) => el("option", { value: id || "", text: name })),
     el("option", { value: NEW_AREA, text: "+ New area…" }));
-  return tile("tasks", "Tasks", `${openCount} open`, [
+  return tile("tasks", "Tasks", `${todo} To Do · ${doing} In Progress`, [
     addForm("add-task", "New task", (v) => addTask(v, select.value), select),
     groups.map(([id, name]) => {
       const mine = tasks.filter((t) => (t.area_id || null) === id || (id === null && t.area_id && !live("area").some((a) => a.id === t.area_id)));
@@ -509,8 +510,8 @@ function tick() {
 
 const TILE_NAMES = { areas: "Areas & reviews", tasks: "Tasks", questions: "Questions", supplies: "Supplies", logistics: "Logistics" };
 const VERBS = {
-  add: "added", edit: "edited", archive: "archived", restore: "restored", claim: "claimed",
-  unclaim: "unclaimed", complete: "finished", reopen: "reopened", review: "reviewed",
+  add: "added", edit: "edited", archive: "archived", restore: "restored", claim: "moved to In Progress",
+  unclaim: "moved back to To Do", complete: "moved to Done", reopen: "reopened", review: "reviewed",
   resolve: "resolved", unresolve: "reopened",
 };
 

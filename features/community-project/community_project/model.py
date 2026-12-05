@@ -331,7 +331,7 @@ def _op_claim(b, who, key, args, now):
     if item["claimed_by"] is not None:
         if norm(item["claimed_by"]) == key:
             return []
-        raise OpError(409, f"{item['claimed_by']} already claimed this", copy.deepcopy(item))
+        raise OpError(409, f"{item['claimed_by']} already has this In Progress", copy.deepcopy(item))
     before = _claim(item, who, key, now)
     return [_entry(now, who, "claim", item, before)]
 
