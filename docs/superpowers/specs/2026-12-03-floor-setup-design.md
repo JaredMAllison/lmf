@@ -109,7 +109,7 @@ Clones go over HTTPS. A read-only token is supplied as a file, and git reads it 
 
 ### Containers
 
-One compose project, rendered from the template: one cockpit container plus one nginx front per operator, the voice upload service, and TTF. Rootless Podman with `restart: unless-stopped`; `podman-restart.service` brings them back at boot. Images are built from **committed refs** of their repos, never a dirty tree (marlin-adr-055).
+One compose project, rendered from the template: one cockpit container plus one nginx front per operator, the voice upload service, and TTF. Rootless Podman with `restart: unless-stopped`; `podman-restart.service` brings them back at boot, behind a drop-in that waits for a default route (a user instance's `network-online.target` does not wait for the system network; added 2026-12-05). Images are built from **committed refs** of their repos, never a dirty tree (marlin-adr-055).
 
 ### TLS
 
