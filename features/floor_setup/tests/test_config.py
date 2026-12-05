@@ -262,3 +262,9 @@ def test_wait_for_address_must_be_ipv4(tmp_path):
         p = _variant(tmp_path, 'host_ip = "192.0.2.10"', f'host_ip = "192.0.2.10"\nwait_for_address = "{bad}"')
         with pytest.raises(ConfigError, match="wait_for_address"):
             load_config(p)
+
+
+def test_container_bind_requires_port(tmp_path):
+    p = _variant(tmp_path, 'command = "serve"\n', 'command = "serve"\nbind = ["127.0.0.1"]\n')
+    with pytest.raises(ConfigError, match="port"):
+        load_config(p)
