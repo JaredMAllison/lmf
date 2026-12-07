@@ -283,3 +283,18 @@ def test_rollback_message_reports_the_actual_role(tmp_path):
     write_role(tmp_path, "host")
     state = units.start_writers(ctx, i_am_the_host=True)[0].state
     assert "role stays host" in state and "role stays standby" not in state
+
+
+def test_unit_bind_env_rendered(tmp_path):
+    s = svc("web", "standby")
+    s = Service(*[getattr(s, f) for f in s.__dataclass_fields__ if f not in ("bind", "bind_env")],
+                bind=("127.0.0.1", "10.77.0.1"), bind_env="X_BIND")
+    ctx = make(tmp_path, [s])
+    text = units._render(ctx, s)[units._base(ctx.cfg, s) + ".service"]
+    assert 'Environment="X_BIND=127.0.0.1,10.77.0.1"' in text
+
+
+def test_unit_without_bind_env_has_no_bind_line(tmp_path):
+    s = svc("web", "standby")
+    ctx = make(tmp_path, [s])
+    assert "BIND" not in units._render(ctx, s)[units._base(ctx.cfg, s) + ".service"]

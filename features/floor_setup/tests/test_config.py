@@ -210,3 +210,61 @@ def test_unreadable_config_is_a_config_error(tmp_path):
     assert "UTF-8" in str(e.value)
     with pytest.raises(ConfigError):
         load_config(tmp_path / "missing.toml")
+
+
+# --- bind addresses and wait_for_address -----------------------------------
+
+def test_bind_defaults_to_any():
+    cfg = load_config(EXAMPLE)
+    assert all(s.bind == ("0.0.0.0",) for s in cfg.services)
+    assert all(o.bind == ("0.0.0.0",) for o in cfg.operators)
+    assert cfg.instance.wait_for_address is None
+
+
+def test_bind_rejects_non_ip(tmp_path):
+    p = _variant(tmp_path, 'port = 7832 ', 'bind = ["deck"]\nbind_env = "X_BIND"\nport = 7832 ')
+    with pytest.raises(ConfigError, match="bind"):
+        load_config(p)
+
+
+def test_unit_bind_requires_bind_env(tmp_path):
+    p = _variant(tmp_path, 'port = 7832 ', 'bind = ["127.0.0.1"]\nport = 7832 ')
+    with pytest.raises(ConfigError, match="bind_env"):
+        load_config(p)
+
+
+def test_unit_bind_with_env_loads(tmp_path):
+    p = _variant(tmp_path, 'port = 7832 ',
+                 'bind = ["127.0.0.1", "10.77.0.1"]\nbind_env = "X_BIND"\nport = 7832 ')
+    svc = next(s for s in load_config(p).services if s.name == "webhook")
+    assert svc.bind == ("127.0.0.1", "10.77.0.1") and svc.bind_env == "X_BIND"
+
+
+def test_bind_rejects_empty_and_duplicates(tmp_path):
+    for bad in ('[]', '["127.0.0.1", "127.0.0.1"]'):
+        p = _variant(tmp_path, 'port = 7832 ', f'bind = {bad}\nbind_env = "X_BIND"\nport = 7832 ')
+        with pytest.raises(ConfigError, match="bind"):
+            load_config(p)
+
+
+def test_operator_bind_validated(tmp_path):
+    p = _variant(tmp_path, "tls_port = 9443", 'tls_port = 9443\nbind = ["10.77.0.1"]')
+    assert load_config(p).operators[0].bind == ("10.77.0.1",)
+    p = _variant(tmp_path, "tls_port = 9443", 'tls_port = 9443\nbind = ["nope"]')
+    with pytest.raises(ConfigError, match="bind"):
+        load_config(p)
+
+
+def test_wait_for_address_must_be_ipv4(tmp_path):
+    p = _variant(tmp_path, 'host_ip = "192.0.2.10"', 'host_ip = "192.0.2.10"\nwait_for_address = "10.77.0.1"')
+    assert load_config(p).instance.wait_for_address == "10.77.0.1"
+    for bad in ("deck", "fd00::1"):
+        p = _variant(tmp_path, 'host_ip = "192.0.2.10"', f'host_ip = "192.0.2.10"\nwait_for_address = "{bad}"')
+        with pytest.raises(ConfigError, match="wait_for_address"):
+            load_config(p)
+
+
+def test_container_bind_requires_port(tmp_path):
+    p = _variant(tmp_path, 'command = "serve"\n', 'command = "serve"\nbind = ["127.0.0.1"]\n')
+    with pytest.raises(ConfigError, match="port"):
+        load_config(p)

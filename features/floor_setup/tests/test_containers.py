@@ -555,3 +555,58 @@ def test_network_wait_reload_failure_is_reported(tmp_path):
         **PODMAN_OK, ("systemctl", "--user", "daemon-reload"): CP("", 1)}))
     rows = run_all(ctx)
     assert rows["podman-restart network wait"].state == "failed (daemon-reload rc 1)"
+
+
+# --- bind addresses and the address wait ------------------------------------
+
+def _with_bind(svc, binds, port):
+    import dataclasses
+    return dataclasses.replace(svc, bind=binds, port=port)
+
+
+def test_container_publishes_per_address(tmp_path):
+    s = _with_bind(csvc("api"), ("127.0.0.1", "10.77.0.1"), 9100)
+    ctx = make(tmp_path, [csvc("web"), s])
+    run_all(ctx)
+    text = compose(tmp_path)
+    assert '"127.0.0.1:9100:8080"' in text and '"10.77.0.1:9100:8080"' in text
+
+
+def test_default_bind_keeps_bare_publish_line(tmp_path):
+    import dataclasses
+    ctx = make(tmp_path, [csvc("web"), dataclasses.replace(csvc("api"), port=9100)])
+    run_all(ctx)
+    assert '"9100:8080"' in compose(tmp_path)
+
+
+def test_ipv6_bind_is_bracketed(tmp_path):
+    ctx = make(tmp_path, [csvc("web"), _with_bind(csvc("api"), ("::1",), 9100)])
+    run_all(ctx)
+    assert '"[::1]:9100:8080"' in compose(tmp_path)
+
+
+def test_operator_tls_port_publishes_per_address(tmp_path):
+    import dataclasses
+    ctx = make(tmp_path)
+    ctx.cfg.operators[0] = dataclasses.replace(ctx.cfg.operators[0], bind=("127.0.0.1", "10.77.0.1"))
+    run_all(ctx)
+    text = compose(tmp_path)
+    assert '"127.0.0.1:9443:8443"' in text and '"10.77.0.1:9443:8443"' in text
+
+
+def test_wait_dropin_includes_address(tmp_path):
+    import dataclasses
+    ctx = make(tmp_path)
+    ctx.cfg = dataclasses.replace(
+        ctx.cfg, instance=dataclasses.replace(ctx.cfg.instance, wait_for_address="10.77.0.1"))
+    run_all(ctx)
+    text = (tmp_path / WAIT_DROPIN).read_text()
+    assert "inet 10.77.0.1/" in text and "route show default" in text
+    assert text.count("ExecStartPre=") == 2 and "TimeoutStartSec=300" in text
+
+
+def test_wait_dropin_unchanged_without_address(tmp_path):
+    ctx = make(tmp_path)
+    run_all(ctx)
+    expected = (containers.TEMPLATES / "systemd" / "podman-restart-wait.conf").read_text()
+    assert (tmp_path / WAIT_DROPIN).read_text() == expected
