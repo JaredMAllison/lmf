@@ -118,3 +118,18 @@ def test_start_after_compaction_carries_the_check(tmp_path):
     first, second = out.strip().split("\n")
     assert first.startswith(f"Session map: continuing {path.stem}")
     assert second.startswith(f"Session map {path.stem} last written 10:00") and "tasks: moved" in second
+
+
+def test_committing_only_the_map_is_not_work(tmp_path):
+    """The usual flow: write the map, then commit it. That commit must not count."""
+    maps, path = setup(tmp_path, written="2026-01-02 10:00")
+    git(tmp_path, "add", "-A")
+    path.write_text(path.read_text() + "\n- done thing\n")
+    t = datetime.strptime("2026-01-02 10:00", "%Y-%m-%d %H:%M").timestamp()
+    os.utime(path, (t, t))
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "session map: caught up", when="2026-01-02T10:01:00")
+    assert run(maps, "check", stdin=hook()) == (0, "")
+    commit(tmp_path, "tasks: real work", "2026-01-02T10:30:00")
+    rc, out = run(maps, "check", stdin=hook())
+    assert "1 commit since: tasks: real work" in out and "session map" not in out
