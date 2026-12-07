@@ -32,6 +32,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.io.File
 import lmf.voice.core.AgentController
+import lmf.voice.core.BaseWatch
 import lmf.voice.core.Effect
 import lmf.voice.core.EffectSink
 import lmf.voice.core.FrameTee
@@ -117,6 +118,7 @@ class CaptureService : Service(), EffectSink {
     private var refusal: String? = null
     private val main = Handler(Looper.getMainLooper())
     private lateinit var speaker: Speaker // main thread only
+    private val baseWatch = BaseWatch() // agent thread only
     private lateinit var mediaSession: MediaSession // main thread only
     private var silentTrack: AudioTrack? = null // main thread only
     private var buttonReleased = false // main thread only: the MediaSession is gone (teardown)
@@ -333,7 +335,15 @@ class CaptureService : Service(), EffectSink {
             probeNet.execute {
                 val p = client.probe()
                 val at = now()
-                agent.post { controller.probeResult(p.answered, p.viaVpn, at) }
+                agent.post {
+                    controller.probeResult(p.answered, p.viaVpn, at)
+                    // One line in the ear when the base stops answering on the same network, one when
+                    // it's back. Only while a mode is on: Off may mean the earpiece is out, and the
+                    // hosts' text alert still covers that case.
+                    baseWatch.observe(p.answered, p.network, p.viaVpn, at)?.let { line ->
+                        if (controller.state.mode != Mode.OFF) main.post { speaker.say(line) } // Speaker is main-thread only
+                    }
+                }
             }
             agent.postDelayed(this, PROBE_MS)
         }
