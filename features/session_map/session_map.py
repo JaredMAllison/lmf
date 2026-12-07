@@ -271,13 +271,21 @@ def summary_line(m: SessionMap) -> str:
 
 # --- Staleness check: is the map behind the work? ---------------------------------
 
-def commits_since(repo: Path, since: datetime) -> list[str]:
-    """Subjects of commits in repo whose committer time is after since, newest first."""
-    out = subprocess.run(
-        ["git", "-C", str(repo), "log", f"--since={since.strftime('%Y-%m-%d %H:%M:%S')}",
-         "--format=%ct %s"],
-        capture_output=True, text=True, check=True, timeout=10).stdout
-    cutoff = since.timestamp()
+def commits_since(repo: Path, since: datetime, exclude: Path | None = None) -> list[str]:
+    """Subjects of commits in repo whose committer time is after since, newest first,
+    at most 200. Commits that touch only `exclude` (the maps directory) are left out:
+    committing the map is not work the map is behind on."""
+    cmd = ["git", "-C", str(repo), "log", "-n", "200",
+           f"--since={since.strftime('%Y-%m-%d %H:%M:%S')}", "--format=%ct %s"]
+    if exclude is not None:
+        try:
+            rel = exclude.resolve().relative_to(repo.resolve())
+        except ValueError:  # maps directory outside the repo: nothing to exclude
+            rel = None
+        if rel is not None and rel != Path("."):
+            cmd += ["--", ".", f":(exclude){rel.as_posix()}"]
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
+    cutoff = int(since.timestamp())  # %ct is whole seconds
     subjects = []
     for line in out.splitlines():
         ts, _, subject = line.partition(" ")
@@ -293,13 +301,14 @@ def staleness_line(path: Path, repo: Path, now: datetime, stale_minutes: int = 3
     age = int((now - written).total_seconds() // 60)
     if age < stale_minutes:
         return None
-    subjects = commits_since(repo, written)
+    subjects = commits_since(repo, written, exclude=path.parent)
     if not subjects:
         return None
     shown = "; ".join(s if len(s) <= 70 else s[:69] + "…" for s in subjects[:5])
     more = f" (+{len(subjects) - 5} more)" if len(subjects) > 5 else ""
+    count = "200+" if len(subjects) >= 200 else str(len(subjects))
     return (f"Session map {path.stem} last written {written.strftime('%H:%M')} ({age} min ago); "
-            f"{len(subjects)} commit{'' if len(subjects) == 1 else 's'} since: {shown}{more}. "
+            f"{count} commit{'' if len(subjects) == 1 else 's'} since: {shown}{more}. "
             "Bring it up to date.")
 
 
@@ -409,7 +418,8 @@ def run_prefix(directory: Path, lmf: str) -> str:
             f'--dir {shlex.quote(str(directory))}')
 
 
-def start_context(directory: Path, session_id: str | None, lmf: str) -> str:
+def start_context(directory: Path, session_id: str | None, lmf: str,
+                  now: datetime | None = None) -> str:
     """What the start hook tells the assistant."""
     sid = f" --session-id {session_id}" if session_id else ""
     run = run_prefix(directory, lmf)
@@ -420,7 +430,7 @@ def start_context(directory: Path, session_id: str | None, lmf: str) -> str:
             line = (f"Session map: continuing {bound.stem} ({bound}). "
                     "Keep it current per the session-map convention.")
             try:
-                behind = staleness_line(bound, _repo_root(directory), datetime.now())
+                behind = staleness_line(bound, _repo_root(directory), now or datetime.now())
             except Exception:  # noqa: BLE001 - the start notice must not depend on git
                 behind = None
             return f"{line}\n{behind}" if behind else line
@@ -462,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "start":
         # Never block a session: any failure becomes a one-line notice and exit 0.
         try:
-            print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf))
+            print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf, now))
         except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
             print(f"Session map: unavailable ({e})")
         return 0
