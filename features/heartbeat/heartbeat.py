@@ -149,7 +149,8 @@ def check(cfg: dict, now: float) -> None:
             pending = prev.get("pending")
             if event:
                 quiet = quiet_until(state_dir / f"{_safe_name(name)}.quiet", now) > now
-                pending = None if quiet else message(name, event, state, now, title)
+                # "back" is measured from the outage's first failure, which only the previous state holds.
+                pending = None if quiet else message(name, event, state if event == "down" else prev, now, title)
             if pending:
                 state["pending"] = pending
             _save_state(path, state)
