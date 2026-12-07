@@ -180,3 +180,15 @@ def test_title_comes_from_config(tmp_path):
     cfg, rec = _cfg(tmp_path, f"tcp://127.0.0.1:{_free_port()}", title="Home"), tmp_path / "sent"
     run(cfg, rec, 1000); run(cfg, rec, 1200)
     assert _lines(rec)[0].startswith("Home: hostA stopped answering at ")
+
+
+def test_back_message_counts_from_first_failure_through_the_cli(tmp_path):
+    """Witnessed live 2026-12-07: a 5-minute outage was reported as 'down 1 min', because the
+    back step cleared the start time before the message was written."""
+    port = _free_port()
+    cfg, rec = _cfg(tmp_path, f"tcp://127.0.0.1:{port}"), tmp_path / "sent"
+    run(cfg, rec, 1000); run(cfg, rec, 1200)
+    with socket.socket() as ls:
+        ls.bind(("127.0.0.1", port)); ls.listen()
+        run(cfg, rec, 1300)
+    assert _lines(rec)[-1] == "Marlin: hostA is back (down 5 min)."
