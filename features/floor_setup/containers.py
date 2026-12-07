@@ -181,6 +181,12 @@ def wait_dropin_path(ctx: Ctx) -> Path:
     return ctx.home / ".config" / "systemd" / "user" / f"{PODMAN_RESTART}.d" / WAIT_DROPIN
 
 
+# Optional second wait: a tunnel address that appears after the default route.
+ADDRESS_WAIT = (
+    "ExecStartPre=/bin/sh -c \"for i in $(seq 90); do ip -4 addr show | grep -qF 'inet {addr}/' "
+    "&& exit 0; sleep 1; done; echo 'podman-restart: {addr} absent after 90 s, starting anyway' >&2\"\n")
+
+
 class NetworkWaitStep:
     """Make podman-restart wait for a default route before starting containers.
 
@@ -200,6 +206,9 @@ class NetworkWaitStep:
         if self.sh.podman_failed:
             return Result(self.piece, f"skipped ({self.sh.podman_failed})")
         text = (TEMPLATES / "systemd" / "podman-restart-wait.conf").read_text()
+        addr = ctx.cfg.instance.wait_for_address
+        if addr is not None:
+            text = text.replace("TimeoutStartSec=", ADDRESS_WAIT.format(addr=addr) + "TimeoutStartSec=", 1)
         r = _write(wait_dropin_path(ctx), text, self.piece, apply)
         if r.state != "installed":
             return r
@@ -272,6 +281,20 @@ def _render_nginx(ctx: Ctx, op: Operator) -> str:
         upstream=host, port=port)
 
 
+DEFAULT_BIND = ("0.0.0.0",)
+
+
+def _publish(binds: tuple[str, ...], host_port: int, target: int) -> list[str]:
+    """One publish line per bind address; IPv6 literals are bracketed.
+
+    The default (any IPv4) keeps the bare "host:target" form, so existing
+    compose files do not change.
+    """
+    if binds == DEFAULT_BIND:
+        return [f"{host_port}:{target}"]
+    return [f"{'[' + a + ']' if ':' in a else a}:{host_port}:{target}" for a in binds]
+
+
 def _service_block(name: str, image: str, volumes: list[str], ports: list[str],
                    env_files: list[str] = (), env: dict[str, str] | None = None,
                    user: str | None = None) -> str:
@@ -306,7 +329,8 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
             p = str(cfg.secrets[s.env_file_secret].path)
             _q(p)
             env_files.append(p)
-        ports = [f"{s.port}:{s.container.internal_port}"] if s.port is not None else []
+        ports = (_publish(s.bind, s.port, s.container.internal_port)
+                 if s.port is not None else [])
         blocks.append(_service_block(s.name, _image(cfg, s, sh.refs[s.name]), vols, ports,
                                      env_files, s.env, s.container.user))
         names.append(s.name)
@@ -320,7 +344,7 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
                 _mount(crt, "/etc/nginx/tls/server.crt"),
                 _mount(key, "/etc/nginx/tls/server.key")]
         n = f"nginx-{op.name}"
-        blocks.append(_service_block(n, NGINX_IMAGE, vols, [f"{op.tls_port}:8443"]))
+        blocks.append(_service_block(n, NGINX_IMAGE, vols, _publish(op.bind, op.tls_port, 8443)))
         names.append(n)
     text = Template((TEMPLATES / "compose" / "compose.yml.tmpl").read_text()).substitute(
         project=_q(project(cfg)), services="\n".join(blocks) if blocks else "  {}")
