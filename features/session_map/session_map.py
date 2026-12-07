@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import shlex
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -268,6 +269,56 @@ def summary_line(m: SessionMap) -> str:
             f" · updated {m.meta.get('updated', '?')}")
 
 
+# --- Staleness check: is the map behind the work? ---------------------------------
+
+def commits_since(repo: Path, since: datetime) -> list[str]:
+    """Subjects of commits in repo whose committer time is after since, newest first."""
+    out = subprocess.run(
+        ["git", "-C", str(repo), "log", f"--since={since.strftime('%Y-%m-%d %H:%M:%S')}",
+         "--format=%ct %s"],
+        capture_output=True, text=True, check=True, timeout=10).stdout
+    cutoff = since.timestamp()
+    subjects = []
+    for line in out.splitlines():
+        ts, _, subject = line.partition(" ")
+        if ts.isdigit() and int(ts) > cutoff:
+            subjects.append(subject)
+    return subjects
+
+
+def staleness_line(path: Path, repo: Path, now: datetime, stale_minutes: int = 30) -> str | None:
+    """One line saying the map is behind, or None when it is current. Behind means:
+    last written at least stale_minutes ago, and at least one commit since then."""
+    written = datetime.fromtimestamp(path.stat().st_mtime)
+    age = int((now - written).total_seconds() // 60)
+    if age < stale_minutes:
+        return None
+    subjects = commits_since(repo, written)
+    if not subjects:
+        return None
+    shown = "; ".join(s if len(s) <= 70 else s[:69] + "…" for s in subjects[:5])
+    more = f" (+{len(subjects) - 5} more)" if len(subjects) > 5 else ""
+    return (f"Session map {path.stem} last written {written.strftime('%H:%M')} ({age} min ago); "
+            f"{len(subjects)} commit{'' if len(subjects) == 1 else 's'} since: {shown}{more}. "
+            "Bring it up to date.")
+
+
+def _repo_root(directory: Path) -> Path:
+    out = subprocess.run(["git", "-C", str(directory), "rev-parse", "--show-toplevel"],
+                         capture_output=True, text=True, check=True, timeout=10).stdout.strip()
+    return Path(out)
+
+
+def check_context(directory: Path, session_id: str | None, repo: Path | None,
+                  now: datetime, stale_minutes: int) -> str | None:
+    if not session_id:
+        return None
+    bound = find_by_session(directory, session_id)
+    if bound is None:
+        return None
+    return staleness_line(bound, repo or _repo_root(directory), now, stale_minutes)
+
+
 # --- Sweep: day close -----------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -366,8 +417,13 @@ def start_context(directory: Path, session_id: str | None, lmf: str) -> str:
     if session_id:
         bound = find_by_session(directory, session_id)
         if bound is not None:
-            return (f"Session map: continuing {bound.stem} ({bound}). "
+            line = (f"Session map: continuing {bound.stem} ({bound}). "
                     "Keep it current per the session-map convention.")
+            try:
+                behind = staleness_line(bound, _repo_root(directory), datetime.now())
+            except Exception:  # noqa: BLE001 - the start notice must not depend on git
+                behind = None
+            return f"{line}\n{behind}" if behind else line
     maps = list_open(directory)
     if not maps:
         return f"Session map: none open. Start one silently at the first substantive exchange: {new_cmd}"
@@ -392,6 +448,9 @@ def main(argv: list[str] | None = None) -> int:
     p_bind = sub.add_parser("bind", help="bind a session to an open map")
     p_bind.add_argument("map_id")
     p_bind.add_argument("--session-id", required=True)
+    p_check = sub.add_parser("check", help="per-prompt hook: one line if the bound map is behind the work")
+    p_check.add_argument("--repo", type=Path, help="instance repo (default: the one holding --dir)")
+    p_check.add_argument("--stale-minutes", type=int, default=30)
     sub.add_parser("items", help="list open lines for the closing sweep")
     p_sweep = sub.add_parser("sweep", help="send open lines to the inbox and close all open maps")
     p_sweep.add_argument("--inbox", required=True, type=Path)
@@ -406,6 +465,17 @@ def main(argv: list[str] | None = None) -> int:
             print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf))
         except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
             print(f"Session map: unavailable ({e})")
+        return 0
+
+    if args.cmd == "check":
+        # A per-prompt hook: silent when current, one line when behind, never fails the turn.
+        try:
+            line = check_context(args.dir, _hook_session_id(sys.stdin.read()), args.repo,
+                                 now, args.stale_minutes)
+            if line:
+                print(line)
+        except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
+            print(f"Session map check: unavailable ({e})")
         return 0
 
     if args.cmd == "new":

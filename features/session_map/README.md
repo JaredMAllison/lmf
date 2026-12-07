@@ -72,6 +72,7 @@ f=$(mktemp -d)/session_map.py && git -C <lmf checkout> show main:features/sessio
 | `start` | Prints chat-start context for the assistant. Reads optional hook JSON (`session_id`) on stdin. Always exits 0. |
 | `new --assistant NAME [--session-id ID]` | Creates the next map for today and prints its path. |
 | `bind MAP_ID --session-id ID` | Binds this chat to an open map. Exits 2 on a bad id or a missing/closed map. |
+| `check [--repo PATH] [--stale-minutes N]` | Per-prompt hook. Reads hook JSON (`session_id`) on stdin. If the map bound to that session was last written at least N minutes ago (default 30) **and** the repo has commits since, prints one line naming them; otherwise prints nothing. Always exits 0. `start` appends the same line when it continues a bound map (covers compaction). |
 | `items` | Lists open lines for the sweep: `N. [MAP_ID] (Open\|Parked) text`, then `fingerprint: <hash>`. |
 | `sweep --inbox PATH --expect HASH [--skip 1,3]` | Appends all lines except the skipped ones to the inbox and closes the maps they came from. Refuses (exit 2) if the lines changed since `items` printed that fingerprint. |
 
@@ -89,6 +90,7 @@ The script only creates maps, edits frontmatter, lists, and sweeps. It never rew
 - The sweep checks the fingerprint, so numbers chosen from `items` can't land on different lines if a parallel chat edits a map in between. It closes only the maps it read.
 - One unreadable map file is skipped, not fatal.
 - The inbox is only appended to. Lines are written before maps close, so a crash can duplicate a line but never lose one.
+- `check` runs `git log` only (read-only, 10 s timeout) and, like `start`, catches every error and exits 0.
 - `start` catches every error and exits 0, so a broken map can't block a session from starting.
 
 ## Claude Code adapter
@@ -99,11 +101,17 @@ Add a `SessionStart` hook (no matcher, so it runs on startup, resume, clear, and
 f=$(mktemp -d)/session_map.py && git -C "$HOME/git/lmf" show main:features/session_map/session_map.py > "$f" && python3 -I "$f" --dir "<vault>/System/SessionMaps" start; exit 0
 ```
 
+Add a `UserPromptSubmit` hook for the staleness check (its stdout reaches the assistant's context; it prints nothing while the map is current):
+
+```sh
+f=$(mktemp -d)/session_map.py && git -C "$HOME/git/lmf" show main:features/session_map/session_map.py > "$f" && python3 -I "$f" --dir "<vault>/System/SessionMaps" check; exit 0
+```
+
 A compacted or resumed chat keeps its session id, so it finds its own map without asking. A cleared chat gets a new id, so it's offered the open maps.
 
 ## Instance setup
 
 - [ ] Choose the maps directory and create it.
 - [ ] Add the convention (above) to the instance's vendor-agnostic startup doc (e.g. `VAULT.md`), so non-Claude assistants follow it too.
-- [ ] Claude Code: add the `SessionStart` hook.
+- [ ] Claude Code: add the `SessionStart` hook, and the `UserPromptSubmit` hook for `check`.
 - [ ] Add the sweep to the instance's closing ritual: `items` → operator decides → `sweep --expect <fingerprint> --skip …`.
