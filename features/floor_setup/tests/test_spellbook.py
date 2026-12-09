@@ -1,5 +1,6 @@
 """Spellbook: config, ttyd install, socket folder, unit, nginx location, compose mount."""
 import hashlib
+import json
 import platform
 import shlex
 import subprocess
@@ -241,3 +242,29 @@ def test_client_options_become_ttyd_t_flags_before_the_command(tmp_path):
 def test_client_option_errors(tmp_path, old, new, needle):
     with pytest.raises(ConfigError, match=needle):
         load_config(_variant(tmp_path, old, new), home=tmp_path)
+
+
+def test_css_is_injected_by_the_front(tmp_path):
+    ctx = make_containers(tmp_path)
+    op = replace(ctx.cfg.operators[0], spellbook=OperatorSpellbook(
+        tmp_path / "v", "/bin/bash -l", {}, css=".xterm-viewport{scrollbar-width:thin}"))
+    ctx.cfg.operators[0] = op
+    run_all(ctx)
+    conf = (tmp_path / ".config/lmf/nginx/alice.conf").read_text()
+    loc = conf[conf.index("location /spellbook/"):conf.index("location / {")]
+    assert 'proxy_set_header Accept-Encoding "";' in loc
+    assert "sub_filter '</head>' '<style>.xterm-viewport{scrollbar-width:thin}</style></head>';" in loc
+
+
+def test_no_css_no_sub_filter(tmp_path):
+    ctx = _with_spellbook(make_containers(tmp_path), tmp_path)
+    run_all(ctx)
+    assert "sub_filter" not in (tmp_path / ".config/lmf/nginx/alice.conf").read_text()
+
+
+@pytest.mark.parametrize("bad", ["a'b", "a$host", "</style><script>", "a\\b", "  "])
+def test_css_rejects_what_would_break_out(tmp_path, bad):
+    p = _variant(tmp_path, 'css = ".xterm-viewport{scrollbar-width:thin;scrollbar-color:#303030 #101010}"',
+                 "css = " + json.dumps(bad))
+    with pytest.raises(ConfigError, match="css"):
+        load_config(p, home=tmp_path)
