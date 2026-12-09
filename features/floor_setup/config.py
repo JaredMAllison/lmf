@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import shlex
 import tomllib
 from urllib.parse import urlsplit
 from dataclasses import dataclass
@@ -37,12 +38,21 @@ class Repo:
 
 
 @dataclass(frozen=True)
+class OperatorSpellbook:
+    """The operator's Spellbook: a writable ttyd shell reached only through their TLS front."""
+    workdir: Path
+    command: str
+    env: dict[str, str]
+
+
+@dataclass(frozen=True)
 class Operator:
     name: str
     tls_port: int
     upstream: str
     htpasswd_secret: str
     bind: tuple[str, ...] = ("0.0.0.0",)  # host addresses the TLS port is published on
+    spellbook: OperatorSpellbook | None = None
 
 
 @dataclass(frozen=True)
@@ -93,6 +103,12 @@ class Backup:
 
 
 @dataclass(frozen=True)
+class Spellbook:
+    ttyd_version: str
+    ttyd_sha256: str
+
+
+@dataclass(frozen=True)
 class Commit:
     writes_committed: bool
     push_path_configured: bool
@@ -107,6 +123,7 @@ class Config:
     secrets: dict[str, Secret]
     backup: Backup | None
     commit: Commit
+    spellbook: Spellbook | None = None
 
 
 _MISSING = object()
@@ -275,15 +292,90 @@ def _parse_repo(t: dict, home: Path) -> Repo:
     )
 
 
-def _parse_operator(t: dict) -> Operator:
-    _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret", "bind"})
+def _env_table(section: str, t: dict) -> dict[str, str]:
+    env = _get(section, t, "env", dict, {})
+    for k, v in env.items():
+        if not isinstance(v, str):
+            raise ConfigError(f"[{section}] key 'env' value for '{k}' must be str")
+    return dict(env)
+
+
+def _parse_operator_spellbook(t: dict, home: Path) -> OperatorSpellbook:
+    sec = "operator.spellbook"
+    _check_keys(sec, t, {"workdir", "command", "env"})
+    raw = _get(sec, t, "workdir", str)
+    if not (raw.startswith(("/", "~/")) or raw == "~"):
+        raise ConfigError(f"[{sec}] key 'workdir' = {raw!r} must be absolute or start with '~/'")
+    command = _get(sec, t, "command", str, "/bin/bash -l")
+    if not command.strip():
+        raise ConfigError(f"[{sec}] key 'command' must not be empty")
+    return OperatorSpellbook(workdir=_path(raw, home), command=command, env=_env_table(sec, t))
+
+
+def _parse_operator(t: dict, home: Path) -> Operator:
+    _check_keys("operator", t, {"name", "tls_port", "upstream", "htpasswd_secret", "bind", "spellbook"})
+    sb = t.get("spellbook")
+    if sb is not None and not isinstance(sb, dict):
+        raise ConfigError("[operator] key 'spellbook' must be a table")
     return Operator(
         name=_name("operator", t),
         tls_port=_port("operator", t, "tls_port"),
         upstream=_get("operator", t, "upstream", str),
         htpasswd_secret=_get("operator", t, "htpasswd_secret", str),
         bind=_bind("operator", t),
+        spellbook=_parse_operator_spellbook(sb, home) if sb is not None else None,
     )
+
+
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+_VERSION_RE = re.compile(r"[0-9]+(\.[0-9]+)*")
+
+
+def _parse_spellbook(t: dict) -> Spellbook:
+    _check_keys("spellbook", t, {"ttyd_version", "ttyd_sha256"})
+    ver = _get("spellbook", t, "ttyd_version", str)
+    if not _VERSION_RE.fullmatch(ver):
+        raise ConfigError(f"[spellbook] key 'ttyd_version' = {ver!r} must be a dotted version like 1.7.7")
+    sha = _get("spellbook", t, "ttyd_sha256", str)
+    if not _SHA256_RE.fullmatch(sha):
+        raise ConfigError("[spellbook] key 'ttyd_sha256' must be 64 hex characters")
+    return Spellbook(ttyd_version=ver, ttyd_sha256=sha.lower())
+
+
+SPELLBOOK_PREFIX = "spellbook-"
+SPELLBOOK_BASE_PATH = "/spellbook"
+_SUN_PATH_MAX = 107   # sockaddr_un.sun_path is 108 bytes including the NUL
+
+
+def spellbook_socket_dir(home: Path) -> Path:
+    return home / ".local" / "state" / "lmf" / "spellbook"
+
+
+def spellbook_socket(home: Path, operator: str) -> Path:
+    return spellbook_socket_dir(home) / f"{operator}.sock"
+
+
+def ttyd_bin(home: Path) -> Path:
+    return home / ".local" / "bin" / "ttyd"
+
+
+def _spellbook_service(op: Operator, home: Path) -> Service:
+    """The operator's ttyd as a standby unit: UNIX socket only, so no TCP port exists to reach it."""
+    sb = op.spellbook
+    sock = spellbook_socket(home, op.name)
+    if len(str(sock).encode()) > _SUN_PATH_MAX:
+        raise ConfigError(
+            f"[operator] '{op.name}' spellbook socket path is longer than {_SUN_PATH_MAX} bytes: {sock}")
+    try:
+        cmd = shlex.split(sb.command)
+    except ValueError as e:
+        raise ConfigError(f"[operator.spellbook] key 'command' cannot be parsed: {e}") from None
+    argv = [str(ttyd_bin(home)), "-W", "-i", str(sock), "-b", SPELLBOOK_BASE_PATH,
+            "-w", str(sb.workdir), "-t", "titleFixed=Spellbook", *cmd]
+    return Service(
+        name=SPELLBOOK_PREFIX + op.name, cls="standby", kind="unit", repo=None, workdir=".",
+        command=shlex.join(argv), schedule=None, venv=False, env=dict(sb.env),
+        env_file_secret=None, secrets=[], port=None, container=None)
 
 
 def _parse_container(t: dict) -> ContainerSpec:
@@ -454,7 +546,8 @@ def load_config(path: Path, home: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"invalid TOML: {e}") from e
 
-    _check_keys("config", raw, {"instance", "repo", "operator", "service", "secret", "backup", "commit"})
+    _check_keys("config", raw, {"instance", "repo", "operator", "service", "secret", "backup", "commit",
+                                "spellbook"})
 
     inst = _single(raw, "instance", True)
     _check_keys("instance", inst, {"name", "host_name", "host_ip", "wait_for_address"})
@@ -474,11 +567,23 @@ def load_config(path: Path, home: Path | None = None) -> Config:
         secrets[name] = Secret(name, _path(_get("secret", t, "path", str), home))
 
     repos = [_parse_repo(t, home) for t in _tables(raw, "repo", required=False)]
-    operators = [_parse_operator(t) for t in _tables(raw, "operator", required=False)]
+    operators = [_parse_operator(t, home) for t in _tables(raw, "operator", required=False)]
     services = [_parse_service(t) for t in _tables(raw, "service")]
     _unique("repo", [r.name for r in repos])
     _unique("operator", [o.name for o in operators])
+    for s in services:
+        if s.name.startswith(SPELLBOOK_PREFIX):
+            raise ConfigError(f"[service] name '{s.name}': the '{SPELLBOOK_PREFIX}' prefix is reserved "
+                              "for operator Spellbooks")
     _unique("service", [s.name for s in services])
+
+    st = _single(raw, "spellbook", False)
+    spellbook = _parse_spellbook(st) if st is not None else None
+    with_sb = [o for o in operators if o.spellbook is not None]
+    if with_sb and spellbook is None:
+        raise ConfigError(f"[operator] '{with_sb[0].name}' has a spellbook but there is no [spellbook] "
+                          "section (ttyd_version, ttyd_sha256)")
+    services += [_spellbook_service(o, home) for o in with_sb]
 
     bt = _single(raw, "backup", False)
     backup = _parse_backup(bt, home) if bt is not None else None
@@ -490,6 +595,6 @@ def load_config(path: Path, home: Path | None = None) -> Config:
         push_path_configured=_get("commit", ct, "push_path_configured", bool),
     )
 
-    cfg = Config(instance, repos, operators, services, secrets, backup, commit)
+    cfg = Config(instance, repos, operators, services, secrets, backup, commit, spellbook)
     _validate_references(cfg)
     return cfg

@@ -24,7 +24,8 @@ from pathlib import Path
 from string import Template
 
 from features.floor_setup import preflight
-from features.floor_setup.config import Config, Operator, Service
+from features.floor_setup.config import (
+    SPELLBOOK_BASE_PATH, Config, Operator, Service, spellbook_socket_dir)
 from features.floor_setup.core import Ctx, Result
 from features.floor_setup.state import read_stamp, write_stamp
 from features.floor_setup.tls import server_cert_paths
@@ -244,6 +245,8 @@ class _Shared:
         self.tls_failed = False
         self.fronts: dict[str, str] = {}    # nginx service -> digest of conf + main conf + cert/key
         self.podman_failed: str | None = None  # why the podman units are unusable
+        self.rebuilt: set[str] = set()      # services whose image is (or would be) rebuilt this run
+        self.front_upstream: dict[str, str] = {}  # nginx service -> its operator's upstream
 
 
 def _front_skip(ctx: Ctx, sh: _Shared, op: Operator) -> str | None:
@@ -278,7 +281,34 @@ def _render_nginx(ctx: Ctx, op: Operator) -> str:
         host, port = "host.containers.internal", up.port
     return Template((TEMPLATES / "nginx" / "operator.conf.tmpl").read_text()).substitute(
         operator=op.name, server_name=cfg.instance.host_name,
-        upstream=host, port=port)
+        upstream=host, port=port, spellbook=_spellbook_location(op))
+
+
+SPELLBOOK_MOUNT = "/run/spellbook"
+
+
+def _spellbook_location(op: Operator) -> str:
+    """The /spellbook/ proxy to the operator's ttyd socket, or nothing.
+
+    Under this front's TLS + basic auth; WebSocket upgrade for the terminal; long
+    timeouts so an idle shell is not cut. Empty without a spellbook, so a front
+    without one renders exactly as before.
+    """
+    if op.spellbook is None:
+        return ""
+    if not _SAFE_NAME.match(op.name):
+        raise ValueError("invalid operator name")
+    return (
+        "    # Spellbook: ttyd on a UNIX socket (no TCP port), only reachable through this front.\n"
+        f"    location {SPELLBOOK_BASE_PATH}/ {{\n"
+        f"        proxy_pass http://unix:{SPELLBOOK_MOUNT}/{op.name}.sock;\n"
+        "        proxy_http_version 1.1;\n"
+        "        proxy_set_header Upgrade $http_upgrade;\n"
+        '        proxy_set_header Connection "upgrade";\n'
+        "        proxy_set_header Host $host;\n"
+        "        proxy_read_timeout 1d;\n"
+        "        proxy_send_timeout 1d;\n"
+        "    }\n\n")
 
 
 DEFAULT_BIND = ("0.0.0.0",)
@@ -343,6 +373,8 @@ def _render_compose(ctx: Ctx, sh: _Shared) -> tuple[str, list[str]]:
                 _mount(cfg.secrets[op.htpasswd_secret].path, "/etc/nginx/htpasswd"),
                 _mount(crt, "/etc/nginx/tls/server.crt"),
                 _mount(key, "/etc/nginx/tls/server.key")]
+        if op.spellbook is not None:
+            vols.append(_mount(spellbook_socket_dir(ctx.home), SPELLBOOK_MOUNT))
         n = f"nginx-{op.name}"
         blocks.append(_service_block(n, NGINX_IMAGE, vols, _publish(op.bind, op.tls_port, 8443)))
         names.append(n)
@@ -406,6 +438,7 @@ class BuildStep:
             return Result(self.piece, "skipped (dirty tree)")
         sh.refs[s.name] = commit
         sh.changed_built = True
+        sh.rebuilt.add(s.name)
         if not apply:
             return Result(self.piece, f"would change: build from {repo.branch} at {commit[:12]}")
         r = self._build(ctx, repo, commit)
@@ -519,6 +552,7 @@ class NginxStep:
                      key.read_bytes() if key.is_file() else b""):
             h.update(hashlib.sha256(part).digest())
         self.sh.fronts[f"nginx-{self.op.name}"] = h.hexdigest()
+        self.sh.front_upstream[f"nginx-{self.op.name}"] = self.op.upstream
         a = _write(nginx_main_path(ctx), main, self.piece, apply)
         b = _write(nginx_conf_path(ctx, self.op), text, self.piece, apply)
         return b if b.state != "unchanged" else a
@@ -545,8 +579,11 @@ class UpStep:
         stamp = read_stamp(ctx.home)
         old = stamp.get("fronts", {})
         # Compose does not recreate a container when only a mounted file changed.
+        # A rebuilt upstream comes back with a new address, and nginx resolved the old one at
+        # start: without a restart the front answers 502 after login (seen 2026-12-09).
         recreate = [n for n, d in sorted(sh.fronts.items())
-                    if n in sh.up_names and n in old and old[n] != d]
+                    if n in sh.up_names and n in old
+                    and (old[n] != d or sh.front_upstream.get(n) in sh.rebuilt)]
         need_up = stamp["up"] != sh.up_digest
         if not need_up and not recreate and all(old.get(n) == d for n, d in sh.fronts.items()):
             return Result(self.piece, "unchanged")

@@ -29,6 +29,13 @@ upstream = "cockpit"            # name of a container service
 htpasswd_secret = "alice_htpasswd"  # secret holding the htpasswd file
 # bind = ["127.0.0.1", "10.77.0.1"]  # optional: host addresses the TLS port is published on (default: all IPv4)
 
+[operator.spellbook]            # optional: this operator's terminal at https://<front>/spellbook/ (needs [spellbook])
+workdir = "~/vault"             # where the shell starts (absolute or ~/)
+command = "/bin/bash -l"        # optional; default "/bin/bash -l"
+env = { OPERATOR = "alice" }    # optional; set for the shell
+# ttyd binds a UNIX socket (~/.local/state/lmf/spellbook/alice.sock), never TCP; the only way in is
+# this operator's TLS front. Tell the cockpit with SPELLBOOK_PATH = "/spellbook/" in its [service.env].
+
 [[secret]]
 name = "git_token"              # referenced by name elsewhere
 path = "~/.config/floor/git_token"  # file that holds the secret
@@ -87,6 +94,10 @@ volumes = ["~/vault:/vault:ro"]  # optional volume mounts. A source that is not 
 # user = "0:0"                 # optional: compose `user:` as uid[:gid] or a name. Under rootless
 #                              # Podman "0:0" is the unprivileged host user, which is what lets a
 #                              # non-root image read a mode-600 secret mounted into it
+
+[spellbook]                     # required when any operator has a spellbook
+ttyd_version = "1.7.7"          # github.com/tsl0922/ttyd release
+ttyd_sha256 = "8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55"  # of the ttyd.x86_64 asset
 
 [commit]
 writes_committed = false       # does the writer commit what it writes?
