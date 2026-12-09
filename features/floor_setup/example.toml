@@ -35,6 +35,7 @@ command = "/bin/bash -l"        # optional; default "/bin/bash -l"
 env = { OPERATOR = "alice" }    # optional; set for the shell
 # optional: ttyd client options (-t key=value), e.g. an xterm.js theme as JSON
 client_options = { fontSize = "15", theme = '{"background":"#101010","foreground":"#d0d0d0"}' }
+css = ".xterm-viewport{scrollbar-width:thin;scrollbar-color:#303030 #101010}"  # optional: added to ttyd's page by the front
 # ttyd binds a UNIX socket (~/.local/state/lmf/spellbook/alice.sock), never TCP; the only way in is
 # this operator's TLS front. Tell the cockpit with SPELLBOOK_PATH = "/spellbook/" in its [service.env].
 
