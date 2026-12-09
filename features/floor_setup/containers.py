@@ -308,7 +308,21 @@ def _spellbook_location(op: Operator) -> str:
         "        proxy_set_header Host $host;\n"
         "        proxy_read_timeout 1d;\n"
         "        proxy_send_timeout 1d;\n"
-        "    }\n\n")
+        + _spellbook_css(op.spellbook.css)
+        + "    }\n\n")
+
+
+def _spellbook_css(css: str | None) -> str:
+    """Inject the operator's CSS into ttyd's page (xterm's theme cannot style the native
+    scrollbar). sub_filter needs an uncompressed upstream response, hence Accept-Encoding."""
+    if not css:
+        return ""
+    if any(c in "'\\$<>" or ord(c) < 32 for c in css):
+        raise ValueError("invalid character in spellbook css")
+    return ('        proxy_set_header Accept-Encoding "";\n'
+            "        sub_filter_types text/html;\n"
+            f"        sub_filter '</head>' '<style>{css}</style></head>';\n"
+            "        sub_filter_once on;\n")
 
 
 DEFAULT_BIND = ("0.0.0.0",)

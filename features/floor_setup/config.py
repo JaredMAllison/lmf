@@ -44,6 +44,7 @@ class OperatorSpellbook:
     command: str
     env: dict[str, str]
     client_options: dict[str, str] = field(default_factory=dict)   # ttyd -t key=value (xterm.js)
+    css: str | None = None   # injected into ttyd's page by the front (e.g. the native scrollbar)
 
 
 @dataclass(frozen=True)
@@ -303,7 +304,7 @@ def _env_table(section: str, t: dict) -> dict[str, str]:
 
 def _parse_operator_spellbook(t: dict, home: Path) -> OperatorSpellbook:
     sec = "operator.spellbook"
-    _check_keys(sec, t, {"workdir", "command", "env", "client_options"})
+    _check_keys(sec, t, {"workdir", "command", "env", "client_options", "css"})
     raw = _get(sec, t, "workdir", str)
     if not (raw.startswith(("/", "~/")) or raw == "~"):
         raise ConfigError(f"[{sec}] key 'workdir' = {raw!r} must be absolute or start with '~/'")
@@ -318,8 +319,15 @@ def _parse_operator_spellbook(t: dict, home: Path) -> OperatorSpellbook:
             raise ConfigError(f"[{sec}] key 'client_options' value for '{k}' must be str")
         if any(ord(c) < 32 or ord(c) == 127 for c in v):
             raise ConfigError(f"[{sec}] key 'client_options' value for '{k}' has a control character")
+    css = _get(sec, t, "css", str, None)
+    if css is not None:
+        # It lands inside a single-quoted nginx sub_filter string, where $ expands variables.
+        bad = sorted({c for c in css if c in "'\\$<>" or ord(c) < 32 or ord(c) == 127})
+        if bad or not css.strip():
+            raise ConfigError(f"[{sec}] key 'css' must be non-empty and must not contain "
+                              "quotes, backslashes, '$', '<', '>' or control characters")
     return OperatorSpellbook(workdir=_path(raw, home), command=command, env=_env_table(sec, t),
-                             client_options=dict(opts))
+                             client_options=dict(opts), css=css)
 
 
 _CLIENT_OPT_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
