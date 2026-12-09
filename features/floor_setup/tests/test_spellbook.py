@@ -219,3 +219,25 @@ def test_rebuilt_upstream_recreates_its_front(tmp_path):
     ctx.runner.calls.clear()
     run_all(ctx)
     assert ctx.runner.mutating_calls() == []
+
+
+def test_client_options_become_ttyd_t_flags_before_the_command(tmp_path):
+    cfg = load_config(EXAMPLE, home=tmp_path)
+    s = next(s for s in cfg.services if s.name == "spellbook-alice")
+    argv = shlex.split(s.command)
+    ts = [argv[i + 1] for i, a in enumerate(argv) if a == "-t"]
+    assert ts == ["titleFixed=Spellbook", "fontSize=15",
+                  'theme={"background":"#101010","foreground":"#d0d0d0"}']
+    assert argv[-2:] == ["/bin/bash", "-l"]
+    text = units._render(Ctx(cfg, tmp_path, RecordingRunner(), dry=False), s)["lmf-example-spellbook-alice.service"]
+    exec_line = next(l for l in text.splitlines() if l.startswith("ExecStart="))
+    assert shlex.split(exec_line[len("ExecStart="):])[:len(argv)] == argv
+
+
+@pytest.mark.parametrize("old,new,needle", [
+    ('fontSize = "15"', '"font-size" = "15"', "must match"),
+    ('fontSize = "15"', 'fontSize = 15', "must be str"),
+])
+def test_client_option_errors(tmp_path, old, new, needle):
+    with pytest.raises(ConfigError, match=needle):
+        load_config(_variant(tmp_path, old, new), home=tmp_path)
