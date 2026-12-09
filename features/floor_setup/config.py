@@ -10,7 +10,7 @@ import re
 import shlex
 import tomllib
 from urllib.parse import urlsplit
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -43,6 +43,7 @@ class OperatorSpellbook:
     workdir: Path
     command: str
     env: dict[str, str]
+    client_options: dict[str, str] = field(default_factory=dict)   # ttyd -t key=value (xterm.js)
 
 
 @dataclass(frozen=True)
@@ -302,14 +303,26 @@ def _env_table(section: str, t: dict) -> dict[str, str]:
 
 def _parse_operator_spellbook(t: dict, home: Path) -> OperatorSpellbook:
     sec = "operator.spellbook"
-    _check_keys(sec, t, {"workdir", "command", "env"})
+    _check_keys(sec, t, {"workdir", "command", "env", "client_options"})
     raw = _get(sec, t, "workdir", str)
     if not (raw.startswith(("/", "~/")) or raw == "~"):
         raise ConfigError(f"[{sec}] key 'workdir' = {raw!r} must be absolute or start with '~/'")
     command = _get(sec, t, "command", str, "/bin/bash -l")
     if not command.strip():
         raise ConfigError(f"[{sec}] key 'command' must not be empty")
-    return OperatorSpellbook(workdir=_path(raw, home), command=command, env=_env_table(sec, t))
+    opts = _get(sec, t, "client_options", dict, {})
+    for k, v in opts.items():
+        if not _CLIENT_OPT_RE.fullmatch(k):
+            raise ConfigError(f"[{sec}] key 'client_options' name {k!r} must match [A-Za-z][A-Za-z0-9]*")
+        if not isinstance(v, str):
+            raise ConfigError(f"[{sec}] key 'client_options' value for '{k}' must be str")
+        if any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ConfigError(f"[{sec}] key 'client_options' value for '{k}' has a control character")
+    return OperatorSpellbook(workdir=_path(raw, home), command=command, env=_env_table(sec, t),
+                             client_options=dict(opts))
+
+
+_CLIENT_OPT_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*")
 
 
 def _parse_operator(t: dict, home: Path) -> Operator:
@@ -370,8 +383,12 @@ def _spellbook_service(op: Operator, home: Path) -> Service:
         cmd = shlex.split(sb.command)
     except ValueError as e:
         raise ConfigError(f"[operator.spellbook] key 'command' cannot be parsed: {e}") from None
+    opts = {"titleFixed": "Spellbook", **sb.client_options}
     argv = [str(ttyd_bin(home)), "-W", "-i", str(sock), "-b", SPELLBOOK_BASE_PATH,
-            "-w", str(sb.workdir), "-t", "titleFixed=Spellbook", *cmd]
+            "-w", str(sb.workdir)]
+    for k, v in opts.items():
+        argv += ["-t", f"{k}={v}"]
+    argv += cmd
     return Service(
         name=SPELLBOOK_PREFIX + op.name, cls="standby", kind="unit", repo=None, workdir=".",
         command=shlex.join(argv), schedule=None, venv=False, env=dict(sb.env),
