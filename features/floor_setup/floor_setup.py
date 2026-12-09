@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 
 from features.floor_setup import (
-    backup, containers, preflight, repos, report, state, tls, units, venvs)
-from features.floor_setup.config import Config, ConfigError, load_config
+    backup, containers, preflight, repos, report, spellbook, state, tls, units, venvs)
+from features.floor_setup.config import SPELLBOOK_PREFIX, Config, ConfigError, load_config
 from features.floor_setup.core import Ctx, Result, Runner
 
 # Preflight rows that make the whole run pointless (toolchain missing).
@@ -118,6 +118,15 @@ def pipeline(ctx: Ctx) -> tuple[list[Result], bool]:
         out += res
         _block_dependents(cfg, blocked, why, res)
         tls_failed = tls_failed or any(r.piece == "tls" and r.state.startswith("failed") for r in res)
+    res = _run(spellbook.spellbook_steps(cfg), ctx)
+    out += res
+    for r in res:
+        if _blocks_dependents(r):   # no ttyd or no socket folder: the Spellbook units cannot run
+            for o in cfg.operators:
+                n = SPELLBOOK_PREFIX + o.name
+                if o.spellbook and n not in blocked:
+                    blocked.add(n)
+                    why[n] = f"skipped (blocked: {r.piece} {r.state})"
     out += _reword(_run(units.unit_steps(cfg, blocked), ctx), why)
     res = _run(containers.container_steps(cfg, blocked, tls_failed), ctx)
     if ctx.dry:
