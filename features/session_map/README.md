@@ -57,7 +57,7 @@ Use exactly these four headings, in this order. Other text in the file is kept b
 1. **Chat start.** List open maps. If there are none, start a new map silently at the first substantive exchange. If there are some, show one line each and ask the operator **once**: continue one, or start new? The chat then writes to that file for its whole life.
 2. **During the chat.** Update the map the moment something is done, decided, opened, or parked, and move the Now line when focus changes. Make small edits, not rewrites, and refresh `updated:`.
 3. **On request.** "Show me the map" / "where are we": read the file and relay it in chat, done → now → open → parked, in short lines.
-4. **Day close.** The closing ritual runs the sweep: every Open and Parked line goes to the inbox verbatim, tagged with its map, on one confirmation. The operator may promote a few to tasks or drop some first. All open maps are then closed, and closed maps are never edited again.
+4. **Day close.** The closing ritual runs the sweep: every Open and Parked line goes to the inbox verbatim, tagged with its map, on one confirmation. With `--vault`, a line that wikilinks a note that exists stays out: its thread already lives in that note. A line whose links don't resolve is still swept, so a typo never drops a thread. The operator may promote a few to tasks or drop some first. All open maps are then closed, and closed maps are never edited again.
 
 ## The script
 
@@ -73,8 +73,8 @@ f=$(mktemp -d)/session_map.py && git -C <lmf checkout> show main:features/sessio
 | `new --assistant NAME [--session-id ID]` | Creates the next map for today and prints its path. |
 | `bind MAP_ID --session-id ID` | Binds this chat to an open map. Exits 2 on a bad id or a missing/closed map. |
 | `check [--repo PATH] [--stale-minutes N]` | Per-prompt hook. Reads hook JSON (`session_id`) on stdin. If the map bound to that session was last written at least N minutes ago (default 30) **and** the repo has commits since, prints one line naming them (commits touching only the maps directory don't count; at most 200 read); otherwise prints nothing. Always exits 0. `start` appends the same line when it continues a bound map (covers compaction). |
-| `items` | Lists open lines for the sweep: `N. [MAP_ID] (Open\|Parked) text`, then `fingerprint: <hash>`. |
-| `sweep --inbox PATH --expect HASH [--skip 1,3]` | Appends all lines except the skipped ones to the inbox and closes the maps they came from. Refuses (exit 2) if the lines changed since `items` printed that fingerprint. |
+| `items [--vault ROOT]` | Lists open lines for the sweep: `N. [MAP_ID] (Open\|Parked) text`, then `fingerprint: <hash>`. With `--vault`, lines linking an existing note are left out. |
+| `sweep --inbox PATH --expect HASH [--skip 1,3] [--vault ROOT]` | Appends all lines except the skipped ones to the inbox and closes the maps they came from. Refuses (exit 2) if the lines changed since `items` printed that fingerprint. |
 
 Global options: `--dir` (required), `--lmf PATH` (framework checkout used in the commands `start` prints; default `~/git/lmf`), `--now "YYYY-MM-DD HH:MM"` (clock override, for tests).
 
