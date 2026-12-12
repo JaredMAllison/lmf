@@ -341,18 +341,63 @@ class StaleItems(Exception):
     """The open lines changed between listing them and sweeping them."""
 
 
-def _items_from(maps: list[tuple[Path, SessionMap]]) -> list[Item]:
+# A line that wikilinks a note that exists already has a home: its thread lives
+# in that note, so the sweep leaves it out of the inbox (operator, 2026-12-11).
+# An unresolved link (a typo, a note not written yet) gives no home, so that
+# line is still swept: a thread is never dropped on a guess. Resolution is by
+# exact vault path, else by a unique file name (case-insensitive), as Obsidian
+# resolves a bare [[name]]. Folders a reader never shows don't resolve.
+_WIKILINK = re.compile(r"(!?)\[\[([^\]]+)\]\]")
+_HIDDEN = {"_backup", "Private"}
+
+
+def link_resolver(vault: Path):
+    """target -> note id (vault path without .md) or None."""
+    ids = []
+    for path in vault.rglob("*.md"):
+        rel = path.relative_to(vault)
+        if any(p.startswith(".") or p in _HIDDEN or p.startswith("_backup") for p in rel.parts[:-1]):
+            continue
+        if not rel.name.startswith("."):
+            ids.append(rel.with_suffix("").as_posix())
+    exact = set(ids)
+    by_stem: dict[str, list[str]] = {}
+    for i in ids:
+        by_stem.setdefault(i.rsplit("/", 1)[-1].lower(), []).append(i)
+
+    def resolve(raw: str) -> str | None:
+        target = raw[:-3] if raw.endswith(".md") else raw
+        if target in exact:
+            return target
+        hits = by_stem.get(target.rsplit("/", 1)[-1].lower(), [])
+        return hits[0] if len(hits) == 1 else None
+    return resolve
+
+
+def is_linked(text: str, resolve) -> bool:
+    """True when the line wikilinks (not embeds) at least one note that exists."""
+    for bang, inner in _WIKILINK.findall(text):
+        target = inner.split("|", 1)[0].split("#", 1)[0].strip()
+        if not bang and target and resolve(target):
+            return True
+    return False
+
+
+def _items_from(maps: list[tuple[Path, SessionMap]], resolve=None) -> list[Item]:
+    """With resolve, linked lines are left out (they stay with their notes)."""
     items = []
     for p, m in reversed(maps):  # oldest map first
         for section in ("Open", "Parked"):
-            items += [Item(p.stem, section, t) for t in m.sections.get(section, [])]
+            items += [Item(p.stem, section, t) for t in m.sections.get(section, [])
+                      if resolve is None or not is_linked(t, resolve)]
     return items
 
 
-def open_items(directory: Path) -> list[Item]:
+def open_items(directory: Path, vault: Path | None = None) -> list[Item]:
     """Open and Parked lines across all open maps: oldest map first, Open before
-    Parked, file order within each. The operator sees this list numbered from 1."""
-    return _items_from(list_open(directory))
+    Parked, file order within each. The operator sees this list numbered from 1.
+    With vault, lines that link an existing note are left out."""
+    return _items_from(list_open(directory), link_resolver(vault) if vault else None)
 
 
 def items_fingerprint(items: list[Item]) -> str:
@@ -371,7 +416,7 @@ def inbox_line(item: Item, now: datetime) -> str:
 
 
 def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int],
-          expect: str | None = None) -> int:
+          expect: str | None = None, vault: Path | None = None) -> int:
     """Append every item not in skip (1-based) to the inbox, then close the maps
     those items came from. Reads the maps once, so a map started mid-sweep is
     left open, not closed unswept. With expect, refuses (StaleItems) if the items
@@ -379,7 +424,7 @@ def sweep(directory: Path, inbox: Path, now: datetime, skip: set[int],
     rewritten; lines are written before maps close, so a crash can duplicate a
     line but never lose one."""
     maps = list_open(directory)
-    items = _items_from(maps)
+    items = _items_from(maps, link_resolver(vault) if vault else None)
     if expect is not None and items_fingerprint(items) != expect:
         raise StaleItems("the open lines changed since they were listed")
     lines = [inbox_line(it, now) for n, it in enumerate(items, 1) if n not in skip]
@@ -461,8 +506,10 @@ def main(argv: list[str] | None = None) -> int:
     p_check = sub.add_parser("check", help="per-prompt hook: one line if the bound map is behind the work")
     p_check.add_argument("--repo", type=Path, help="instance repo (default: the one holding --dir)")
     p_check.add_argument("--stale-minutes", type=int, default=30)
-    sub.add_parser("items", help="list open lines for the closing sweep")
+    p_items = sub.add_parser("items", help="list open lines for the closing sweep")
+    p_items.add_argument("--vault", type=Path, help="vault root: lines linking an existing note are left out")
     p_sweep = sub.add_parser("sweep", help="send open lines to the inbox and close all open maps")
+    p_sweep.add_argument("--vault", type=Path, help="vault root: lines linking an existing note are left out")
     p_sweep.add_argument("--inbox", required=True, type=Path)
     p_sweep.add_argument("--skip", default="", help="comma-separated item numbers to leave out")
     p_sweep.add_argument("--expect", required=True, help="the fingerprint printed by items")
@@ -505,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "items":
-        items = open_items(args.dir)
+        items = open_items(args.dir, args.vault)
         for n, it in enumerate(items, 1):
             print(f"{n}. [{it.map_id}] ({it.section}) {it.text}")
         print(f"fingerprint: {items_fingerprint(items)}")
@@ -519,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         closing = len(list_open(args.dir))
         try:
-            written = sweep(args.dir, args.inbox, now, skip, expect=args.expect)
+            written = sweep(args.dir, args.inbox, now, skip, expect=args.expect, vault=args.vault)
         except StaleItems:
             print("sweep: the open lines changed since they were listed; run items again",
                   file=sys.stderr)
