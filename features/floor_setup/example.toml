@@ -115,3 +115,7 @@ schedule = "daily"  # systemd OnCalendar expression for the backup timer
 password_secret = "backup_password"  # secret holding the restic repo password
 restic_version = "0.0.0"  # pinned restic release to install
 restic_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"  # sha256 of the pinned restic binary
+# transport = "rclone"          # optional: "sftp" (default) or "rclone". rclone is for targets whose
+                               #   sftp server restic cannot write to (Windows OpenSSH). Same ssh alias.
+# rclone_version = "0.0.0"      # required with transport = "rclone": pinned rclone release
+# rclone_sha256 = "..."         # required with transport = "rclone": sha256 of rclone-v<ver>-linux-<arch>.zip

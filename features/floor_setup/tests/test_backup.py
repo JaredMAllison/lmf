@@ -262,3 +262,77 @@ def test_password_wrong_mode_skips_script_and_timer(tmp_path):
     assert row(rows, "backup timer").state == want
     assert not backup._script_path(tmp_path).exists()
     assert pw.stat().st_mode & 0o777 == 0o644
+
+
+def _rclone_zip(arch, body=b"#!/bin/sh\necho rclone\n"):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr(f"rclone-v1.2.3-linux-{arch}/rclone", body)
+        z.writestr(f"rclone-v1.2.3-linux-{arch}/README.txt", "x")
+    return buf.getvalue()
+
+
+def make_rclone(tmp_path, blob, sha=None):
+    import dataclasses
+    ctx = make(tmp_path, runner=CurlRunner(blob=blob))
+    b = dataclasses.replace(ctx.cfg.backup, transport="rclone", rclone_version="1.2.3",
+                            rclone_sha256=sha or hashlib.sha256(blob).hexdigest())
+    cfg = dataclasses.replace(ctx.cfg, backup=b)
+    return Ctx(cfg, tmp_path, ctx.runner, dry=False)
+
+
+def test_rclone_step_only_for_rclone_transport(tmp_path):
+    assert not any(isinstance(s, backup.RcloneStep) for s in backup.backup_steps(make(tmp_path).cfg))
+    ctx = make_rclone(tmp_path, b"x")
+    assert any(isinstance(s, backup.RcloneStep) for s in backup.backup_steps(ctx.cfg))
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "aarch64"), reason="arch")
+def test_rclone_download_verified(tmp_path):
+    blob = _rclone_zip(backup.ARCHES[platform.machine()])
+    ctx = make_rclone(tmp_path, blob, sha="0" * 64)
+    assert backup.RcloneStep().apply(ctx).state == "failed (checksum)"
+    assert not (tmp_path / ".local/bin/rclone").exists()
+    ctx = make_rclone(tmp_path, blob)
+    assert backup.RcloneStep().plan(ctx).state.startswith("would change: install rclone 1.2.3")
+    assert backup.RcloneStep().apply(ctx).state == "installed"
+    p = tmp_path / ".local/bin/rclone"
+    assert p.read_bytes() == b"#!/bin/sh\necho rclone\n" and (p.stat().st_mode & 0o777) == 0o755
+    n = len(ctx.runner.calls)
+    assert backup.RcloneStep().apply(ctx).state == "unchanged"
+    assert len(ctx.runner.calls) == n
+    assert "downloads.rclone.org/v1.2.3/" in ctx.runner.calls[0][-1]
+
+
+@pytest.mark.skipif(platform.machine() not in ("x86_64", "aarch64"), reason="arch")
+def test_rclone_zip_without_binary_fails(tmp_path):
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("other/file", "x")
+    assert backup.RcloneStep().apply(make_rclone(tmp_path, buf.getvalue())).state == "failed (corrupt archive)"
+
+
+def test_rclone_script_uses_alias_through_rclone(tmp_path):
+    ctx = make_rclone(tmp_path, b"x")
+    assert backup.ScriptStep().apply(ctx).state == "installed"
+    s = (tmp_path / ".local/bin/lmf-backup.sh").read_text()
+    assert "REPO=rclone:lmfbackup:/srv/backup/example" in s
+    assert "sftp:lmf-backup" not in s
+    assert f"-o rclone.program={tmp_path}/.local/bin/rclone" in s
+    assert "RCLONE_CONFIG_LMFBACKUP_SSH='ssh lmf-backup'" in s
+    assert "RCLONE_CONFIG_LMFBACKUP_SHELL_TYPE=none" in s
+    assert "TOPSECRETPW" not in s
+    out = subprocess.run(["sh", "-n", str(tmp_path / ".local/bin/lmf-backup.sh")], capture_output=True)
+    assert out.returncode == 0, out.stderr
+
+
+def test_sftp_script_has_no_rclone(tmp_path):
+    ctx = make(tmp_path)
+    backup.ScriptStep().apply(ctx)
+    s = (tmp_path / ".local/bin/lmf-backup.sh").read_text()
+    # (tmp_path itself contains the test name, so check rclone-specific markers)
+    assert "RCLONE_" not in s and "rclone.program" not in s and "set -eu\nREPO=" in s
