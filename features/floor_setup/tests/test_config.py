@@ -268,3 +268,28 @@ def test_container_bind_requires_port(tmp_path):
     p = _variant(tmp_path, 'command = "serve"\n', 'command = "serve"\nbind = ["127.0.0.1"]\n')
     with pytest.raises(ConfigError, match="port"):
         load_config(p)
+
+
+RESTIC_PIN = 'restic_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"'
+
+
+def test_backup_transport_defaults_to_sftp():
+    assert load_config(EXAMPLE).backup.transport == "sftp"
+
+
+def test_backup_transport_rclone_needs_pins(tmp_path):
+    p = _variant(tmp_path, RESTIC_PIN, RESTIC_PIN + '\ntransport = "rclone"')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "rclone_version" in str(e.value)
+    p = _variant(tmp_path, RESTIC_PIN, RESTIC_PIN + '\ntransport = "rclone"\nrclone_version = "1.0.0"\n'
+                 'rclone_sha256 = "' + "1" * 64 + '"')
+    b = load_config(p).backup
+    assert (b.transport, b.rclone_version) == ("rclone", "1.0.0")
+
+
+def test_backup_transport_unknown_rejected(tmp_path):
+    p = _variant(tmp_path, RESTIC_PIN, RESTIC_PIN + '\ntransport = "ftp"')
+    with pytest.raises(ConfigError) as e:
+        load_config(p)
+    assert "transport" in str(e.value) and "ftp" in str(e.value)

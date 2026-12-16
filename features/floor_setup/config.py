@@ -102,6 +102,15 @@ class Backup:
     password_secret: str
     restic_version: str
     restic_sha256: str
+    # How restic reaches the target. "sftp" (default) is restic's own sftp backend.
+    # "rclone" runs restic's rclone backend over the same ssh alias: needed for
+    # targets whose sftp server restic cannot write to (Windows OpenSSH).
+    transport: str = "sftp"
+    rclone_version: str = ""
+    rclone_sha256: str = ""
+
+
+TRANSPORTS = ("sftp", "rclone")
 
 
 @dataclass(frozen=True)
@@ -500,8 +509,18 @@ def _parse_service_entry(t: dict) -> Service:
 
 def _parse_backup(t: dict, home: Path) -> Backup:
     keys = {"target_host", "target_user", "target_path", "paths", "schedule",
-            "password_secret", "restic_version", "restic_sha256"}
+            "password_secret", "restic_version", "restic_sha256",
+            "transport", "rclone_version", "rclone_sha256"}
     _check_keys("backup", t, keys)
+    transport = _get("backup", t, "transport", str, "sftp")
+    if transport not in TRANSPORTS:
+        raise ConfigError(f"[backup] key 'transport' must be one of {', '.join(TRANSPORTS)}, got '{transport}'")
+    rclone_version = _get("backup", t, "rclone_version", str, "")
+    rclone_sha256 = _get("backup", t, "rclone_sha256", str, "")
+    if transport == "rclone":
+        for k, v in (("rclone_version", rclone_version), ("rclone_sha256", rclone_sha256)):
+            if not v:
+                raise ConfigError(f"[backup] missing required key '{k}' (transport = \"rclone\")")
     return Backup(
         target_host=_get("backup", t, "target_host", str),
         target_user=_get("backup", t, "target_user", str),
@@ -511,6 +530,9 @@ def _parse_backup(t: dict, home: Path) -> Backup:
         password_secret=_get("backup", t, "password_secret", str),
         restic_version=_get("backup", t, "restic_version", str),
         restic_sha256=_get("backup", t, "restic_sha256", str),
+        transport=transport,
+        rclone_version=rclone_version,
+        rclone_sha256=rclone_sha256,
     )
 
 
