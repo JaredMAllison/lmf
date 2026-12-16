@@ -1,5 +1,7 @@
 """Nightly restic backup from the service host to another machine over a
-restricted sftp key. This script never touches the receiving machine: it
+restricted sftp key. With `transport = "rclone"`, restic reaches the target
+through rclone over the same ssh alias, for sftp servers restic cannot write
+to (Windows OpenSSH: SSH_FX_BAD_MESSAGE on restic's file opens). This script never touches the receiving machine: it
 only prints the authorized_keys line for the operator to install there.
 
 Secrets: the restic password is passed by file (`--password-file`); its
@@ -14,6 +16,7 @@ import platform
 import re
 import shlex
 import tempfile
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from string import Template
@@ -30,6 +33,7 @@ ALIAS = "lmf-backup"
 INCLUDE = "Include config.d/lmf-backup.conf"
 ARCHES = {"x86_64": "amd64", "aarch64": "arm64"}
 STALE_HOURS = 48
+RCLONE_REMOTE = "lmfbackup"   # env-defined rclone remote; no rclone.conf is written
 
 
 def success_stamp(home: Path) -> Path:
@@ -39,6 +43,10 @@ def success_stamp(home: Path) -> Path:
 
 def _bin(home: Path) -> Path:
     return home / ".local" / "bin" / "restic"
+
+
+def _rclone_bin(home: Path) -> Path:
+    return home / ".local" / "bin" / "rclone"
 
 
 def _unit_base(cfg: Config) -> str:
@@ -120,6 +128,59 @@ class ResticStep:
         except (OSError, ValueError):
             return Result(self.piece, "failed (corrupt archive)")
         _write_atomic(_bin(ctx.home), data, 0o755)
+        _write_atomic(self._stamp(ctx), (self._wanted(ctx) + "\n").encode(), 0o644)
+        return Result(self.piece, "installed")
+
+
+class RcloneStep:
+    """Installs the pinned rclone binary (only when transport = "rclone")."""
+    piece = "rclone"
+
+    def _wanted(self, ctx: Ctx) -> str:
+        b = ctx.cfg.backup
+        return f"{b.rclone_version} {b.rclone_sha256}"
+
+    def _stamp(self, ctx: Ctx) -> Path:
+        return ctx.home / ".local" / "share" / "lmf" / "rclone.stamp"
+
+    def _current(self, ctx: Ctx) -> bool:
+        s = self._stamp(ctx)
+        return (_rclone_bin(ctx.home).is_file() and s.is_file()
+                and s.read_text().strip() == self._wanted(ctx))
+
+    def plan(self, ctx: Ctx) -> Result:
+        if ARCHES.get(platform.machine()) is None:
+            return Result(self.piece, f"failed (unsupported arch {platform.machine()})")
+        if self._current(ctx):
+            return Result(self.piece, "unchanged")
+        return Result(self.piece, f"would change: install rclone {ctx.cfg.backup.rclone_version}")
+
+    def apply(self, ctx: Ctx) -> Result:
+        arch = ARCHES.get(platform.machine())
+        if arch is None:
+            return Result(self.piece, f"failed (unsupported arch {platform.machine()})")
+        if self._current(ctx):
+            return Result(self.piece, "unchanged")
+        b = ctx.cfg.backup
+        ver = b.rclone_version
+        name = f"rclone-v{ver}-linux-{arch}"
+        url = f"https://downloads.rclone.org/v{ver}/{name}.zip"
+        with tempfile.TemporaryDirectory() as scratch:
+            dest = Path(scratch) / "rclone.zip"
+            r = ctx.runner.run(["curl", "--fail", "-L", "-o", str(dest), url])
+            if r.returncode != 0:
+                return Result(self.piece, f"failed (download rc {r.returncode})")
+            if not dest.is_file():
+                return Result(self.piece, "failed (download produced no file)")
+            blob = dest.read_bytes()
+            if hashlib.sha256(blob).hexdigest() != b.rclone_sha256.lower():
+                return Result(self.piece, "failed (checksum)")
+            try:
+                with zipfile.ZipFile(dest) as z:
+                    data = z.read(f"{name}/rclone")
+            except (OSError, KeyError, zipfile.BadZipFile):
+                return Result(self.piece, "failed (corrupt archive)")
+        _write_atomic(_rclone_bin(ctx.home), data, 0o755)
         _write_atomic(self._stamp(ctx), (self._wanted(ctx) + "\n").encode(), 0o644)
         return Result(self.piece, "installed")
 
@@ -224,9 +285,22 @@ def _script_path(home: Path) -> Path:
 def _script_text(ctx: Ctx) -> str:
     b = ctx.cfg.backup
     pw = ctx.cfg.secrets[b.password_secret].path
+    restic = shlex.quote(str(_bin(ctx.home)))
+    env = ""
+    if b.transport == "rclone":
+        # restic spawns `rclone serve restic --stdio`; rclone runs `ssh <alias> -s sftp`,
+        # so the alias keeps owning the key, the user and host-key checking.
+        restic += " -o rclone.program=" + shlex.quote(str(_rclone_bin(ctx.home)))
+        r = f"RCLONE_CONFIG_{RCLONE_REMOTE.upper()}"
+        env = ("export RCLONE_CONFIG=/dev/null"
+               f" {r}_TYPE=sftp {r}_SSH={shlex.quote('ssh ' + ALIAS)} {r}_SHELL_TYPE=none\n")
+        repo = f"rclone:{RCLONE_REMOTE}:{b.target_path}"
+    else:
+        repo = f"sftp:{ALIAS}:{b.target_path}"
     return Template((TEMPLATES / "backup.sh.tmpl").read_text()).substitute(
-        restic=shlex.quote(str(_bin(ctx.home))),
-        repo=shlex.quote(f"sftp:{ALIAS}:{b.target_path}"),
+        env=env,
+        restic=restic,
+        repo=shlex.quote(repo),
         pwfile=shlex.quote(str(pw)),
         stamp=shlex.quote(str(success_stamp(ctx.home))),
         paths=" ".join(shlex.quote(str(p)) for p in b.paths))
@@ -312,7 +386,8 @@ class TimerStep:
 def backup_steps(cfg: Config) -> list:
     if cfg.backup is None:
         return []
-    return [ResticStep(), KeyStep(), SshAliasStep(), ScriptStep(), TimerStep()]
+    extra = [RcloneStep()] if cfg.backup.transport == "rclone" else []
+    return [ResticStep(), *extra, KeyStep(), SshAliasStep(), ScriptStep(), TimerStep()]
 
 
 _TS = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\s+(\S+))?")
