@@ -42,7 +42,7 @@ The operator opens a note in the Reader, chooses COPY TO → Clipboard, and past
 
 COPY TO → Outbox asks for a destination, then writes a new Outbox note holding the content, with a link back to the source.
 
-**Independent test**: send a note to Outbox with destination "Bazza: PowerShell"; a new `Outbox/` file exists with `type: outbox`, that destination, `status: pending`, the source body, and a `Copied from [[source]]` line.
+**Independent test**: send a note to Outbox with destination "Workstation: PowerShell"; a new `Outbox/` file exists with `type: outbox`, that destination, `status: pending`, the source body, and a `Copied from [[source]]` line.
 
 **Acceptance scenarios**:
 1. **Given** no selection, **when** sent, **then** the Outbox note's body is the source body (frontmatter dropped).
