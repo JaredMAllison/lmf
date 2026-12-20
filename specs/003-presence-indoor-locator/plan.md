@@ -59,7 +59,7 @@ That flips the effort estimate substantially, so it is resolved first.
 retained-message behaviour. This is the entire input contract for `adapter.py`.
 
 **R-003 — Is Docker installed on Ivy, and what does the 05:00 updater actually restart?**
-Currently *attested by Fritz, relayed, not witnessed*. ⚠️ **FR-026 applies here** — Fritz is notified
+Currently *attested by the co-administrator, relayed, not witnessed*. ⚠️ **FR-026 applies here** — the co-administrator is notified
 before Ivy is touched, and this question is a natural thing to ask him at the same time.
 
 **R-004 — Tag procurement.** Confirm programmable iBeacon/Eddystone tags with settable fixed identifiers

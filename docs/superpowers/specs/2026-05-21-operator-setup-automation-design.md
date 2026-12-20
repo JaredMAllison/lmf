@@ -4,11 +4,11 @@
 
 **Goal:** Take a new LMF operator from zero to a running instance in one shell command, with no assumed prerequisites beyond Ollama installed.
 
-**Architecture:** A thin platform-specific bootstrap script checks prerequisites and clones the repo; a stdlib-only Python wizard handles interactive configuration; the two are decoupled so Fritz-tier operators can skip the bootstrap and run the wizard directly.
+**Architecture:** A thin platform-specific bootstrap script checks prerequisites and clones the repo; a stdlib-only Python wizard handles interactive configuration; the two are decoupled so manual-tier operators can skip the bootstrap and run the wizard directly.
 
 **Two tiers:**
 - **Sam tier** — pastes a one-liner from the README, answers three prompts, gets a running instance
-- **Fritz tier** — `git clone` + `pip install requests pyyaml` + `python scripts/lmf-setup.py`, or edits `config.yaml` directly and skips the wizard entirely
+- **Manual tier** — `git clone` + `pip install requests pyyaml` + `python scripts/lmf-setup.py`, or edits `config.yaml` directly and skips the wizard entirely
 
 ---
 
@@ -144,9 +144,9 @@ One-liners pin to a **release tag**, never `main` — protects against supply ch
 
 ---
 
-## Fritz Bypass
+## Manual Bypass
 
-Fritz-tier operators who want full control:
+manual-tier operators who want full control:
 
 ```bash
 git clone https://github.com/JaredMAllison/lmf.git ~/lmf

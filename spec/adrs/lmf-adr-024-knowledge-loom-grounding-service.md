@@ -15,16 +15,16 @@ The LMF spec described this grounding layer as required infrastructure but left 
 1. Build a vault search tool inside the LMF stack
 2. Adopt an external tool built by a collaborator with the right architecture
 
-Knowledge Loom (`odinkirk/knowledge-loom`) is a Rust binary that indexes Markdown vaults and exposes BM25, semantic vector, and wikilink graph search via MCP tools (`loom_*`). It was built by Fritz (GitHub: odinkirk), an infrastructure collaborator who has been actively building and maintaining the tool — including a Marlin-specific homestack integration — and who reached production viability in May 2026 with the MCP smoke test fixes (PR #11).
+Knowledge Loom (`odinkirk/knowledge-loom`) is a Rust binary that indexes Markdown vaults and exposes BM25, semantic vector, and wikilink graph search via MCP tools (`loom_*`). It was built by [odinkirk](https://github.com/odinkirk), an infrastructure collaborator who has been actively building and maintaining the tool — including a Marlin-specific homestack integration — and who reached production viability in May 2026 with the MCP smoke test fixes (PR #11).
 
 ## Decision
 
 Adopt Knowledge Loom as the canonical grounding infrastructure service for LMF. It is:
 
 - **Required** for vault-aware LMF instances (not optional)
-- **Externally maintained** by Fritz (odinkirk) — LMF does not fork it
+- **Externally maintained** by odinkirk — LMF does not fork it
 - **Modeled as a `service` type** in the LMF feature schema, establishing the first entry in `features/services/`
-- **Credited by maintainer** in the service spec — Fritz is listed as `upstream-maintainer`, a distinct role from panel or skill contributors who submit into the LMF repo itself
+- **Credited by maintainer** in the service spec — odinkirk is listed as `upstream-maintainer`, a distinct role from panel or skill contributors who submit into the LMF repo itself
 
 The `features/services/` directory and `catalog.json` are created to model service-type dependencies: background processes and tools that LMF instances depend on but do not contain.
 
@@ -43,8 +43,8 @@ The upstream-not-fork principle (LMF-ADR-004) applies: LMF references Knowledge 
 - Instances that cannot run a Rust binary (constrained environments) cannot use vault-aware features
 
 **Trade-offs:**
-- Fritz maintains the tool; LMF has no direct control over the release cadence or API stability
-- This is acceptable because Fritz is a known collaborator with active investment in the Marlin use case
+- odinkirk maintains the tool; LMF has no direct control over the release cadence or API stability
+- This is acceptable because odinkirk is a known collaborator with active investment in the Marlin use case
 
 **Establishes:**
 - The `service` type as a first-class LMF feature category alongside `panel`, `skill`, `plugin`

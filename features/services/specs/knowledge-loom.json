@@ -4,7 +4,7 @@
   "type": "service",
   "description": "Local vault search and grounding engine. Indexes Markdown documents and exposes BM25, semantic vector, and wikilink graph search via MCP tools (loom_*). The grounding layer that connects the AI layer to operator vault content.",
   "maintainer": {
-    "name": "Fritz",
+    "name": "odinkirk",
     "github": "odinkirk",
     "role": "upstream-maintainer"
   },
