@@ -52,6 +52,12 @@ LMF supports five instance trust profiles, each with different enforcement needs
 | Household | Household (future) | Peer-optional |
 | Close Family | Close Family | Seeded init, no crypto |
 
+## Repository history
+
+On 2026-12-19 this repository's history was rewritten and the GitHub repository was re-created from the rewritten copy. The rewrite removed personal details about the author's family that early design documents and commit messages had carried; they are now replaced by placeholder names and roles. Every branch and commit was kept, with new commit IDs.
+
+Pull-request pages #1–#46 did not survive the re-creation, because GitHub keeps a closed pull request's original commits visible and the repository owner cannot remove them. The work those pull requests merged is all in the history. Pull request #37, still open at the time, was reopened from the same branch.
+
 ## License
 
 MIT
