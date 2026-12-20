@@ -283,7 +283,7 @@ plugins {
 }
 ```
 
-Create `features/voice-capture/android/local.properties` (untracked) with the one line: `sdk.dir=/home/jared/Android/sdk`
+Create `features/voice-capture/android/local.properties` (untracked) with the one line: `sdk.dir=/home/operator/Android/sdk`
 
 - [ ] **Step 2: Write the module files**
 
@@ -459,7 +459,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        val url = EditText(this).apply { hint = "Base URL, e.g. http://10.0.0.8:7840"; setText(prefs.baseUrl) }
+        val url = EditText(this).apply { hint = "Base URL, e.g. http://192.0.2.8:7840"; setText(prefs.baseUrl) }
         val token = EditText(this).apply {
             hint = "Base token"
             setText(prefs.token)
@@ -957,14 +957,14 @@ This is the first time any of this runs on a phone. **Each step needs the operat
 
 - [ ] **Step 1: Connect.** On the A16: Settings → Developer options → Wireless debugging → Pair device with pairing code. On Gretchen: `~/Android/sdk/platform-tools/adb pair <ip>:<pair-port>` (enter the code), then `adb connect <ip>:<port>`. Expected: `adb devices` lists the phone.
 - [ ] **Step 2: Install.** `adb install -r features/voice-capture/android/app/build/outputs/apk/debug/app-debug.apk`. Expected: `Success`.
-- [ ] **Step 3: Configure.** Open **Voice capture**. Base URL `http://10.0.0.8:7840`; token from `~/.config/voice-base/token` (paste it by hand; don't pass it through chat); **Passive enabled** only after household consent (`wearable-adr-008` §7). Save, then Start agent and grant both permissions. Expected: a "Voice: Off" notification, visible on the lock screen (FR-003).
+- [ ] **Step 3: Configure.** Open **Voice capture**. Base URL `http://192.0.2.8:7840`; token from `~/.config/voice-base/token` (paste it by hand; don't pass it through chat); **Passive enabled** only after household consent (`wearable-adr-008` §7). Save, then Start agent and grant both permissions. Expected: a "Voice: Off" notification, visible on the lock screen (FR-003).
 - [ ] **Step 4: Toggle.** Add the **Voice** tile to quick settings; tap it. Expected: "Voice: Passive, open mic" within 2 s, the green mic indicator on; tap again, and it's Off, with the indicator gone (US2, SC-003).
 - [ ] **Step 5: Home vs. VPN.** On home Wi-Fi with WireGuard **off**, Passive is allowed. Turn WireGuard **on** and wait up to 60 s. Expected: Off, with the away reason (`wearable-adr-010`); toggling On is refused. Turn WireGuard off: it stays Off (sticky, FR-020).
 - [ ] **Step 6: Side key.** Settings → Advanced features → Side button → Double press → Open app → **Voice toggle**. Expected: a double press toggles (FR-002). If One UI won't list it, record that; the tile is the fallback.
 - [ ] **Step 7: The mic fails.** Revoke the microphone permission in app settings, then toggle On. Expected: an alert, and the mode shows Off (Review Focus 1).
 - [ ] **Step 8: Killed.** In Passive, `adb shell am kill lmf.voice.app` (or swipe the app away). Expected: the notification disappears, the mic indicator turns off, and the tile shows "Voice: not running"; nothing restarts by itself (FR-012).
 - [ ] **Step 9: A headset during plan 3.** Plug in the throat-mic chain, toggle Passive, speak into the room. Expected: the mic indicator shows recording from the phone mic (pinned to the built-in mic). Record what actually happens: `setPreferredDevice` is advisory.
-- [ ] **Step 10: Liveness.** On Gretchen: `T=$(cat ~/.config/voice-base/token); curl -s -H "Authorization: Bearer $T" "http://10.0.0.8:7840/liveness/gaps?since_ms=$(( $(date +%s%3N) - 600000 ))"`. Expected: `"gaps": []` while the agent runs.
+- [ ] **Step 10: Liveness.** On Gretchen: `T=$(cat ~/.config/voice-base/token); curl -s -H "Authorization: Bearer $T" "http://192.0.2.8:7840/liveness/gaps?since_ms=$(( $(date +%s%3N) - 600000 ))"`. Expected: `"gaps": []` while the agent runs.
 
 ---
 
@@ -973,7 +973,7 @@ This is the first time any of this runs on a phone. **Each step needs the operat
 "The capture agent runs 8 hours on the A16, including idle, with no liveness gap over 5 minutes. **A fail is also a valid result.**" (SC-005)
 
 - [ ] **Step 1:** At home, WireGuard off, Passive on, the screen off; ordinary use of the phone is allowed. Note the start time.
-- [ ] **Step 2:** After at least 8 hours, on Gretchen: `curl -s -H "Authorization: Bearer $T" "http://10.0.0.8:7840/liveness/gaps?since_ms=<start epoch ms>&threshold_ms=300000"`.
+- [ ] **Step 2:** After at least 8 hours, on Gretchen: `curl -s -H "Authorization: Bearer $T" "http://192.0.2.8:7840/liveness/gaps?since_ms=<start epoch ms>&threshold_ms=300000"`.
 - [ ] **Step 3:** Record the gaps, the battery used (Settings → Battery), and whether the agent was ever stopped, in `Hardware/wearable-rig.md` and in the project's check-ins. **A gap is a result, not a bug to hide:** it moves the dedicated-phone decision earlier (`wearable-adr-009`, S23 vs. Pixel).
 
 ---

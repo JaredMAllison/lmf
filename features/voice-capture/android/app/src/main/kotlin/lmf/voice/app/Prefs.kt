@@ -25,7 +25,7 @@ class Prefs(context: Context) {
         get() = p.getBoolean("active_enabled", false)
         set(v) = p.edit().putBoolean("active_enabled", v).apply()
 
-    /** The cockpit serving the day map, e.g. http://10.0.0.8:9100, and its basic-auth login. */
+    /** The cockpit serving the day map, e.g. http://192.0.2.8:9100, and its basic-auth login. */
     var cockpitUrl: String
         get() = p.getString("cockpit_url", "") ?: ""
         set(v) = p.edit().putString("cockpit_url", v.trim().trimEnd('/')).apply()

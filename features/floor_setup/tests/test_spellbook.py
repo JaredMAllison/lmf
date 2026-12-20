@@ -120,7 +120,7 @@ class CurlRunner(RecordingRunner):
 
 
 def _sb_ctx(tmp_path, sha=SHA, runner=None):
-    cfg = Config(instance=Instance("t", "h", "10.0.0.1"), repos=[],
+    cfg = Config(instance=Instance("t", "h", "192.0.2.1"), repos=[],
                  operators=[Operator("alice", 9443, "web", "htp",
                                      spellbook=OperatorSpellbook(tmp_path / "v", "/bin/bash -l", {}))],
                  services=[], secrets={}, backup=None, commit=Commit(True, True),

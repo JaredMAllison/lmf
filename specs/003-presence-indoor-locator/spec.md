@@ -191,7 +191,7 @@ Required before planning, per the constitution's Governance section.
 
 The constitution forbids message queues *"unless explicitly justified and approved."* Operator approved MQTT on 2026-09-07. Justification of record: constrained ESP32 nodes speak MQTT natively and nothing else; **Last Will and Testament has no HTTP equivalent**, so FR-010 (node-down detection without polling) would degrade over REST into a polling loop that is slower and fails silently in exactly the case it exists to catch. Eight nodes at low cadence is trivial broker load.
 
-**2. ✅ Hub host — IVY (`10.0.0.23`).**
+**2. ✅ Hub host — IVY (`192.0.2.23`).**
 
 Ubuntu, always on, Docker-clean, publickey-only SSH. Satisfies the constitution's Docker mandate without the SteamOS immutable-rootfs problem and without Gretchen's sleep problem. **Three consequences follow from the choice and belong in the design, not in someone's memory:**
 

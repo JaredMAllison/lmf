@@ -21,7 +21,7 @@ and the RF separability of this specific house require physical nodes.
 **Primary Dependencies**: `paho-mqtt` (broker client, Last Will support), `fastapi` + `uvicorn` (read API and the constitutionally required health endpoint). No database driver, by constitutional mandate.
 **Storage**: Append-only JSONL, one file per UTC day, on a bind-mounted host path on Ivy. No database.
 **Testing**: `pytest`. Resolution logic is pure functions over observation records and is tested without a broker; ingest is tested against a local Mosquitto with a simulated node publisher.
-**Target Platform**: Docker on Ubuntu (Ivy, `10.0.0.23`), `restart: unless-stopped`. Node firmware is stock ESPresense and is **not** code this repo owns.
+**Target Platform**: Docker on Ubuntu (Ivy, `192.0.2.23`), `restart: unless-stopped`. Node firmware is stock ESPresense and is **not** code this repo owns.
 **Project Type**: Single Python service plus a hardware/firmware configuration surface.
 **Performance Goals**: Non-demanding by design — 5–8 nodes, ~23k records/day at a 30s keepalive. Correctness and gap-typing matter; throughput does not.
 **Constraints**: Must survive Ivy's 05:00 daily service-updater restart without losing gap accounting. Must run entirely offline. Must not write into the operator's vault (FR-022).

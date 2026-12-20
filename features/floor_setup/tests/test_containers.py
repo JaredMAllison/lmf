@@ -565,11 +565,11 @@ def _with_bind(svc, binds, port):
 
 
 def test_container_publishes_per_address(tmp_path):
-    s = _with_bind(csvc("api"), ("127.0.0.1", "10.77.0.1"), 9100)
+    s = _with_bind(csvc("api"), ("127.0.0.1", "198.51.100.1"), 9100)
     ctx = make(tmp_path, [csvc("web"), s])
     run_all(ctx)
     text = compose(tmp_path)
-    assert '"127.0.0.1:9100:8080"' in text and '"10.77.0.1:9100:8080"' in text
+    assert '"127.0.0.1:9100:8080"' in text and '"198.51.100.1:9100:8080"' in text
 
 
 def test_default_bind_keeps_bare_publish_line(tmp_path):
@@ -588,20 +588,20 @@ def test_ipv6_bind_is_bracketed(tmp_path):
 def test_operator_tls_port_publishes_per_address(tmp_path):
     import dataclasses
     ctx = make(tmp_path)
-    ctx.cfg.operators[0] = dataclasses.replace(ctx.cfg.operators[0], bind=("127.0.0.1", "10.77.0.1"))
+    ctx.cfg.operators[0] = dataclasses.replace(ctx.cfg.operators[0], bind=("127.0.0.1", "198.51.100.1"))
     run_all(ctx)
     text = compose(tmp_path)
-    assert '"127.0.0.1:9443:8443"' in text and '"10.77.0.1:9443:8443"' in text
+    assert '"127.0.0.1:9443:8443"' in text and '"198.51.100.1:9443:8443"' in text
 
 
 def test_wait_dropin_includes_address(tmp_path):
     import dataclasses
     ctx = make(tmp_path)
     ctx.cfg = dataclasses.replace(
-        ctx.cfg, instance=dataclasses.replace(ctx.cfg.instance, wait_for_address="10.77.0.1"))
+        ctx.cfg, instance=dataclasses.replace(ctx.cfg.instance, wait_for_address="198.51.100.1"))
     run_all(ctx)
     text = (tmp_path / WAIT_DROPIN).read_text()
-    assert "inet 10.77.0.1/" in text and "route show default" in text
+    assert "inet 198.51.100.1/" in text and "route show default" in text
     assert text.count("ExecStartPre=") == 2 and "TimeoutStartSec=300" in text
 
 

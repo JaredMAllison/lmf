@@ -39,7 +39,7 @@ def make(tmp_path, sha=SHA, runner=None, secret=True):
         pw.chmod(0o600)
     b = Backup("192.0.2.10", "alice", "/srv/backup/example", [tmp_path / "my vault", tmp_path / "docs"],
                "*-*-* 02:00:00", "backup_password", "0.16.0", sha)
-    cfg = Config(instance=Instance("t", "h", "10.0.0.1"), repos=[], operators=[], services=[],
+    cfg = Config(instance=Instance("t", "h", "192.0.2.1"), repos=[], operators=[], services=[],
                  secrets={"backup_password": Secret("backup_password", pw)}, backup=b, commit=None)
     return Ctx(cfg, tmp_path, runner or CurlRunner(), dry=False)
 

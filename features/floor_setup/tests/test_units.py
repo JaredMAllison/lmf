@@ -22,7 +22,7 @@ def make(tmp_path, services, writes=True, push=True, responses=None):
     clone = tmp_path / "clone"
     clone.mkdir(exist_ok=True)
     cfg = Config(
-        instance=Instance("t", "h", "10.0.0.1"),
+        instance=Instance("t", "h", "192.0.2.1"),
         repos=[Repo("app", "u", clone, "main", "ff-only", None)],
         operators=[], services=services,
         secrets={"envf": Secret("envf", tmp_path / "sec" / "envf")},
@@ -288,10 +288,10 @@ def test_rollback_message_reports_the_actual_role(tmp_path):
 def test_unit_bind_env_rendered(tmp_path):
     s = svc("web", "standby")
     s = Service(*[getattr(s, f) for f in s.__dataclass_fields__ if f not in ("bind", "bind_env")],
-                bind=("127.0.0.1", "10.77.0.1"), bind_env="X_BIND")
+                bind=("127.0.0.1", "198.51.100.1"), bind_env="X_BIND")
     ctx = make(tmp_path, [s])
     text = units._render(ctx, s)[units._base(ctx.cfg, s) + ".service"]
-    assert 'Environment="X_BIND=127.0.0.1,10.77.0.1"' in text
+    assert 'Environment="X_BIND=127.0.0.1,198.51.100.1"' in text
 
 
 def test_unit_without_bind_env_has_no_bind_line(tmp_path):

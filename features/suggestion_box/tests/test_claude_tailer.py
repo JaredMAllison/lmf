@@ -106,7 +106,7 @@ def test_norm_uses_cwd_to_match_tool_and_prose_paths_outside_vault_markers():
     a bare relative prose path for the same file must normalize identically,
     or the same file gets two ledger keys and the tool/cited exclusion
     silently breaks."""
-    cwd = "/home/jared/git/lmf/.worktrees/suggestion-box"
+    cwd = "/home/operator/git/lmf/.worktrees/suggestion-box"
     ev = parse_line(line(type="assistant", sessionId="s1", timestamp="t", cwd=cwd,
                          message={"content": [
                              {"type": "tool_use", "name": "Read",

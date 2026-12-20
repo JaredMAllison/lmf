@@ -99,7 +99,7 @@ The vocabulary lives in each vault's schema declaration: either a `CLAUDE.md` se
 
 ## Compliance
 
-**Reference implementation:** `/home/jared/Documents/Obsidian/the-unspoken-codex/` — Sinners in Good Standing campaign vault, built to this spec 2026-05-20.
+**Reference implementation:** `/home/operator/Documents/Obsidian/the-unspoken-codex/` — Sinners in Good Standing campaign vault, built to this spec 2026-05-20.
 
 **Where to verify:**
 - Lore notes in `Canon/` carry `revelation_tier:` — check any Canon note

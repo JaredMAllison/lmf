@@ -100,7 +100,7 @@ def test_domain_expert_empty_context_template_fails():
 - [ ] **Step 2: Run tests to confirm they fail**
 
 ```bash
-cd /home/jared/Documents/Obsidian/Marlin
+cd /home/operator/Documents/Obsidian/Marlin
 pytest features/feature_manager/tests/test_validation.py::test_domain_expert_manifest_passes features/feature_manager/tests/test_validation.py::test_domain_expert_missing_classifier_fails features/feature_manager/tests/test_validation.py::test_domain_expert_empty_context_template_fails -v
 ```
 
@@ -662,7 +662,7 @@ Expected: all tests PASS.
 - [ ] **Step 6: Run full validation to confirm all registries pass**
 
 ```bash
-cd /home/jared/Documents/Obsidian/Marlin
+cd /home/operator/Documents/Obsidian/Marlin
 python3 -m features.feature_manager.manager validate
 ```
 

@@ -21,13 +21,13 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        val url = EditText(this).apply { hint = "Base URL, e.g. http://10.0.0.8:7840"; setText(prefs.baseUrl) }
+        val url = EditText(this).apply { hint = "Base URL, e.g. http://192.0.2.8:7840"; setText(prefs.baseUrl) }
         val token = EditText(this).apply {
             hint = "Base token"
             setText(prefs.token)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        val cockpitUrl = EditText(this).apply { hint = "Cockpit URL for the day map, e.g. http://10.0.0.8:9100"; setText(prefs.cockpitUrl) }
+        val cockpitUrl = EditText(this).apply { hint = "Cockpit URL for the day map, e.g. http://192.0.2.8:9100"; setText(prefs.cockpitUrl) }
         val cockpitUser = EditText(this).apply { hint = "Cockpit user"; setText(prefs.cockpitUser) }
         val cockpitPassword = EditText(this).apply {
             hint = "Cockpit password"

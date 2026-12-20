@@ -393,7 +393,7 @@ Android glue: no JVM unit tests (it needs a device). The deciding logic is in Ta
          get() = p.getBoolean("passive_enabled", false)
          set(v) = p.edit().putBoolean("passive_enabled", v).apply()
  
-+    /** The cockpit serving the day map, e.g. http://10.0.0.8:9100, and its basic-auth login. */
++    /** The cockpit serving the day map, e.g. http://192.0.2.8:9100, and its basic-auth login. */
 +    var cockpitUrl: String
 +        get() = p.getString("cockpit_url", "") ?: ""
 +        set(v) = p.edit().putString("cockpit_url", v.trim().trimEnd('/')).apply()
@@ -978,7 +978,7 @@ class SlotTileService : TileService() {
              setText(prefs.token)
              inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
          }
-+        val cockpitUrl = EditText(this).apply { hint = "Cockpit URL for the day map, e.g. http://10.0.0.8:9100"; setText(prefs.cockpitUrl) }
++        val cockpitUrl = EditText(this).apply { hint = "Cockpit URL for the day map, e.g. http://192.0.2.8:9100"; setText(prefs.cockpitUrl) }
 +        val cockpitUser = EditText(this).apply { hint = "Cockpit user"; setText(prefs.cockpitUser) }
 +        val cockpitPassword = EditText(this).apply {
 +            hint = "Cockpit password"
@@ -1130,7 +1130,7 @@ Operator-run, with the phone on USB. Under tonight's grant the phone mic is allo
 
 - [ ] **Step 1: Install.** `~/Android/sdk/platform-tools/adb install -r features/voice-capture/android/app/build/outputs/apk/debug/app-debug.apk`
 - [ ] **Step 2: Configure.**
-  - Settings: Cockpit URL `http://10.0.0.8:9100`; the cockpit login is typed by the operator on the phone.
+  - Settings: Cockpit URL `http://192.0.2.8:9100`; the cockpit login is typed by the operator on the phone.
   - Hold runs: `map`. Save. Expected: *"Saved. Hold runs: map."*
 - [ ] **Step 3: The side-button hold** (the spec's first unverified item).
   - Set Voice capture as the default digital assistant, then the side button's press-and-hold to the digital assistant.

@@ -1300,8 +1300,8 @@ Create `features/voice-capture/base/compose.snippet.yml`:
       - VOICE_BASE_PORT=7840
       - VOICE_BASE_MODEL=small
     volumes:
-      - /home/jared/Documents/vault/voice:/data            # outside the vault (FR-008)
-      - /home/jared/.config/voice-base/token:/run/secrets/voice-base-token:ro
+      - /home/operator/Documents/vault/voice:/data            # outside the vault (FR-008)
+      - /home/operator/.config/voice-base/token:/run/secrets/voice-base-token:ro
       - voice-base-models:/models
     ports:
       - "7840:7840"

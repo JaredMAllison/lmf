@@ -74,7 +74,7 @@ The table above is the outline; these sections are what each builder works from.
 - Match the surrounding code: KDoc density, naming, the pure-core / Android-app split. No new dependencies (Android SDK, JDK and the Python standard library only).
 - Core stays pure: no Android, no clocks, no threads. Every time is passed in.
 - TDD for core and base: tests first, each named for the behavior it pins.
-- Build: `cd features/voice-capture/android && JAVA_HOME=/home/jared/.local/opt/jdk-17.0.20.1+1 ~/.local/opt/gradle-9.7.1/bin/gradle --offline -q :core:test :app:assembleDebug`. Base: `cd features/voice-capture/base && python3 -m pytest -q`.
+- Build: `cd features/voice-capture/android && JAVA_HOME=/home/operator/.local/opt/jdk-17.0.20.1+1 ~/.local/opt/gradle-9.7.1/bin/gradle --offline -q :core:test :app:assembleDebug`. Base: `cd features/voice-capture/base && python3 -m pytest -q`.
 - Never read anything under `~/Documents/vault/voice/` (live operator audio and transcripts; FR-015). Never install on or touch the phone (`adb`).
 - Never print tokens or passwords.
 - Commit on branch `004-voice-capture-stage0` with messages in the existing style (`feat(voice-capture): …`). Do not push.

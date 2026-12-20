@@ -3,7 +3,7 @@
 **Date:** 2026-08-15
 **Status:** design, approved in session; not yet executed
 **Author:** Claude von Marlin (drafted) · Jared (decisions)
-**Instrument:** Steam Deck, `10.0.0.68`
+**Instrument:** Steam Deck, `192.0.2.68`
 
 ---
 

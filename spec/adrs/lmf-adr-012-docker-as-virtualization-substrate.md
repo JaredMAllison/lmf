@@ -31,7 +31,7 @@ Each instance is a Compose stack. The stack topology per instance:
 **GPU access:** NVIDIA Container Toolkit wires the host GPU into Docker containers. Ollama containers use `deploy.resources.reservations.devices` to claim the GPU. CPU fallback is automatic when GPU is unavailable (Gretchen CPU-only mode).
 
 **Deployment targets all use the same pattern:**
-- Gretchen (10.0.0.8) — primary runtime, `~/prosper0/deploy/docker-compose.yml`
+- Gretchen (192.0.2.8) — primary runtime, `~/prosper0/deploy/docker-compose.yml`
 - Desktop PC (RTX 3070, WSL2) — GPU inference target, same compose file with GPU reservation active
 - 64GB USB (Prosper0 portable) — encrypted volume mounted as the vault; same compose pattern
 

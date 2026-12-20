@@ -127,11 +127,11 @@ def main():
 
 ```json
 {
-  "vault_path": "/home/jared/Documents/Obsidian/Marlin",
+  "vault_path": "/home/operator/Documents/Obsidian/Marlin",
   "daily_dir": "Daily",
   "threshold_days": 2,
   "recipients_profile": "family",
-  "users_config": "/home/jared/.config/marlin/users.json"
+  "users_config": "/home/operator/.config/marlin/users.json"
 }
 ```
 
