@@ -41,6 +41,28 @@ url = "tcp://192.0.2.11:22"               # the connection opens
 **Each host lists the other hosts, never itself.** Watch in both directions so one dead machine can
 never silence the alert.
 
+## Off-site dead-man switch (optional)
+
+Subjects watch **other** hosts. A `[deadman]` section lets something **outside** watch **this** one:
+every `check` run pings a URL at a service such as healthchecks.io, and that service alerts when the
+pings stop. It is the only watcher that also catches a power or internet loss taking every host in
+the house down at once.
+
+```toml
+[deadman]
+url_secret = "~/.config/lmf/secrets/deadman-url"   # one line: the ping URL; mode 600
+self_check = "http://127.0.0.1:8080/"              # optional: ping only while this answers
+```
+
+- **With `self_check`, it pings only while that URL answers 2xx/3xx,** so a hung service goes quiet
+  and alerts, not only a dead host.
+- **The ping URL is a secret**: whoever holds it can keep the check quiet. It is read from a mode-600
+  file (group or other access is refused, as in `sos_gateway`), must be `https` (plain `http` only
+  on loopback, for tests), and is never printed: errors name the failure, never the URL.
+- Set the service's period to the timer's (1 min) and its grace to a few minutes, so a blip doesn't
+  page. The service does the alerting, through its own channels.
+- Silent when the ping succeeds; `check` still always exits 0.
+
 ## Commands
 
 ```sh

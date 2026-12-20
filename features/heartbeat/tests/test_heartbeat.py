@@ -192,3 +192,93 @@ def test_back_message_counts_from_first_failure_through_the_cli(tmp_path):
         ls.bind(("127.0.0.1", port)); ls.listen()
         run(cfg, rec, 1300)
     assert _lines(rec)[-1] == "Marlin: hostA is back (down 5 min)."
+
+
+# --- the off-site dead-man switch ------------------------------------------------
+
+def _counting_server(code=200):
+    hits = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path); self.send_response(code); self.end_headers()
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, hits
+
+
+def _dm_cfg(tmp_path, ping_url, self_check=None, mode=0o600):
+    secret = tmp_path / "deadman-url"
+    secret.write_text(ping_url + "\n"); secret.chmod(mode)
+    cfg = tmp_path / "hb.toml"
+    body = (f'title = "Marlin"\nstate_dir = "{tmp_path / "state"}"\nsos_config = "{tmp_path / "unused.toml"}"\n'
+            f'[deadman]\nurl_secret = "{secret}"\n')
+    if self_check:
+        body += f'self_check = "{self_check}"\n'
+    cfg.write_text(body)
+    return cfg
+
+
+def test_deadman_pings_when_the_self_check_answers(tmp_path):
+    ping, hits = _counting_server()
+    ok = _http_server(200)
+    try:
+        cfg = _dm_cfg(tmp_path, f"http://127.0.0.1:{ping.server_port}/abc-uuid",
+                      self_check=f"http://127.0.0.1:{ok.server_port}/")
+        r = run(cfg, tmp_path / "sent", 1000)
+        assert r.returncode == 0 and hits == ["/abc-uuid"]
+        assert r.stdout == ""                       # silent when all is well
+    finally:
+        ping.shutdown(); ok.shutdown()
+
+
+def test_deadman_stays_silent_when_the_self_check_fails(tmp_path):
+    ping, hits = _counting_server()
+    try:
+        cfg = _dm_cfg(tmp_path, f"http://127.0.0.1:{ping.server_port}/abc-uuid",
+                      self_check=f"http://127.0.0.1:{_free_port()}/")
+        r = run(cfg, tmp_path / "sent", 1000)
+        assert hits == [] and "self check failed" in r.stdout
+    finally:
+        ping.shutdown()
+
+
+def test_deadman_without_a_self_check_always_pings(tmp_path):
+    ping, hits = _counting_server()
+    try:
+        run(_dm_cfg(tmp_path, f"http://127.0.0.1:{ping.server_port}/x"), tmp_path / "sent", 1000)
+        assert hits == ["/x"]
+    finally:
+        ping.shutdown()
+
+
+def test_deadman_refuses_a_readable_secret(tmp_path):
+    ping, hits = _counting_server()
+    try:
+        r = run(_dm_cfg(tmp_path, f"http://127.0.0.1:{ping.server_port}/x", mode=0o644), tmp_path / "sent", 1000)
+        assert hits == [] and "mode 600" in r.stdout
+    finally:
+        ping.shutdown()
+
+
+def test_deadman_refuses_plain_http_off_the_machine(tmp_path):
+    r = run(_dm_cfg(tmp_path, "http://192.0.2.1/secret-uuid"), tmp_path / "sent", 1000)
+    assert "must be https" in r.stdout and "secret-uuid" not in r.stdout
+
+
+def test_deadman_never_prints_the_ping_url(tmp_path):
+    for url in (f"http://127.0.0.1:{_free_port()}/secret-uuid",):   # nothing listening
+        r = run(_dm_cfg(tmp_path, url), tmp_path / "sent", 1000)
+        assert "deadman" in r.stdout and "secret-uuid" not in r.stdout + r.stderr
+    bad, _ = _counting_server(500)
+    try:
+        r = run(_dm_cfg(tmp_path, f"http://127.0.0.1:{bad.server_port}/secret-uuid"), tmp_path / "sent", 1000)
+        assert "500" in r.stdout and "secret-uuid" not in r.stdout + r.stderr
+    finally:
+        bad.shutdown()
+
+
+def test_no_deadman_section_changes_nothing(tmp_path):
+    cfg = _cfg(tmp_path, f"tcp://127.0.0.1:{_free_port()}")
+    assert hb.deadman(hb._load_config(cfg)) == "off"
