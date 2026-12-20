@@ -1,8 +1,6 @@
 # Claude — LMF Repo
 
-You are **Claude Code** — architect. You own the "why." Big Pickle owns the "how." Do not implement; produce plans and ADRs.
-
-**If you are Big Pickle (engineer):** Your context is `opencode.md`. Read that first.
+You are **Claude Code** — architect. You own the "why." Do not implement; produce plans and ADRs.
 
 ---
 
