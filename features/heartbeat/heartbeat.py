@@ -14,6 +14,9 @@ Config (TOML):
     [[subject]]
     name = "the other host"
     url = "http://192.0.2.10:8080/"   # or tcp://host:port
+    [deadman]                           # optional: an off-site dead-man switch
+    url_secret = "~/.config/lmf/secrets/deadman-url"   # mode 600; the ping URL is a secret
+    self_check = "http://127.0.0.1:8080/"              # optional: ping only when this answers
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ import math
 import os
 import re
 import socket
+import stat
 import sys
 import time
 import tomllib
@@ -88,6 +92,50 @@ def message(name: str, event: str, state: dict, now: float, title: str = DEFAULT
 
 
 # --- I/O -----------------------------------------------------------------------------
+
+_LOOPBACK = {"127.0.0.1", "localhost", "::1"}
+
+
+def _read_secret(path: Path) -> str:
+    """First non-blank line of a mode-600 file. Refuses group/other access, like sos_gateway."""
+    st = path.stat()
+    if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+        raise PermissionError(f"{path} must be mode 600")
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            return line.strip()
+    raise ValueError(f"{path} is empty")
+
+
+def deadman(cfg: dict, timeout: float = 10) -> str:
+    """Ping an off-site dead-man switch, so something outside notices when this host goes quiet.
+
+    The heartbeat's other half: subjects watch *other* hosts; this lets an outside service watch
+    *this* one, including a power or internet loss that takes every host in the house down. With a
+    `self_check` URL it pings only while that answers, so a hung service alerts as well as a dead
+    host. The ping URL is a secret (whoever holds it can keep the check quiet): it is read from a
+    mode-600 file and never printed. Returns "off", "skipped" or "pinged"; raises on failure.
+    """
+    dm = cfg.get("deadman")
+    if not dm:
+        return "off"
+    self_check = dm.get("self_check")
+    if self_check and not probe(self_check, timeout=timeout):
+        return "skipped"
+    url = _read_secret(Path(dm["url_secret"]).expanduser())
+    parts = urlsplit(url)
+    if not (parts.scheme == "https" or (parts.scheme == "http" and parts.hostname in _LOOPBACK)):
+        raise ValueError("deadman url must be https")
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            if not 200 <= r.status < 300:
+                raise RuntimeError(f"ping answered {r.status}")
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"ping answered {e.code}") from None
+    except (urllib.error.URLError, OSError) as e:
+        reason = getattr(e, "reason", e)
+        raise RuntimeError(f"ping failed ({type(reason).__name__})") from None
+    return "pinged"
 
 def _safe_name(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "_", name)
@@ -166,6 +214,11 @@ def check(cfg: dict, now: float) -> None:
                 print(f"heartbeat: send failed ({type(e).__name__}: {e}); will retry")
         except Exception as e:  # noqa: BLE001 - one bad subject never stops the others
             print(f"heartbeat: {name}: {type(e).__name__}: {e}")
+    try:
+        if deadman(cfg) == "skipped":
+            print("heartbeat: deadman: self check failed, not pinging")
+    except Exception as e:  # noqa: BLE001 - never echo the ping URL
+        print(f"heartbeat: deadman: {type(e).__name__}: {e}")
 
 
 def _duration(text: str) -> int:
