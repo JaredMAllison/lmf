@@ -271,19 +271,45 @@ def summary_line(m: SessionMap) -> str:
 
 # --- Staleness check: is the map behind the work? ---------------------------------
 
-def commits_since(repo: Path, since: datetime, exclude: Path | None = None) -> list[str]:
-    """Subjects of commits in repo whose committer time is after since, newest first,
-    at most 200. Commits that touch only `exclude` (the maps directory) are left out:
-    committing the map is not work the map is behind on."""
-    cmd = ["git", "-C", str(repo), "log", "-n", "200",
-           f"--since={since.strftime('%Y-%m-%d %H:%M:%S')}", "--format=%ct %s"]
+def _pathspec(repo: Path, exclude: Path | None, ignore: tuple[str, ...]) -> list[str]:
+    """Git arguments leaving out the maps directory and the ignored paths; [] when nothing is."""
+    out = [f":(exclude){i}" for i in ignore]
     if exclude is not None:
         try:
             rel = exclude.resolve().relative_to(repo.resolve())
         except ValueError:  # maps directory outside the repo: nothing to exclude
             rel = None
         if rel is not None and rel != Path("."):
-            cmd += ["--", ".", f":(exclude){rel.as_posix()}"]
+            out.append(f":(exclude){rel.as_posix()}")
+    return ["--", ".", *out] if out else []
+
+
+def changed_since(repo: Path, since: datetime, exclude: Path | None = None,
+                  ignore: tuple[str, ...] = ()) -> list[str]:
+    """Uncommitted files (edited or new) written after since, newest first. A deleted file has
+    no time to compare, so it isn't counted."""
+    cmd = ["git", "--no-optional-locks", "-C", str(repo), "status", "--porcelain", "-z",
+           "--no-renames", "--untracked-files=all", *_pathspec(repo, exclude, ignore)]
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
+    found = []
+    for entry in out.split("\0"):
+        name = entry[3:]
+        try:
+            written = (repo / name).stat().st_mtime if name else 0
+        except OSError:
+            continue
+        if written > since.timestamp():
+            found.append((written, name))
+    return [name for _, name in sorted(found, reverse=True)]
+
+
+def commits_since(repo: Path, since: datetime, exclude: Path | None = None,
+                  ignore: tuple[str, ...] = ()) -> list[str]:
+    """Subjects of commits in repo whose committer time is after since, newest first,
+    at most 200. Commits that touch only `exclude` (the maps directory) or ignored paths are
+    left out: committing the map is not work the map is behind on."""
+    cmd = ["git", "-C", str(repo), "log", "-n", "200",
+           f"--since={since.strftime('%Y-%m-%d %H:%M:%S')}", "--format=%ct %s", *_pathspec(repo, exclude, ignore)]
     out = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10).stdout
     cutoff = int(since.timestamp())  # %ct is whole seconds
     subjects = []
@@ -294,22 +320,30 @@ def commits_since(repo: Path, since: datetime, exclude: Path | None = None) -> l
     return subjects
 
 
-def staleness_line(path: Path, repo: Path, now: datetime, stale_minutes: int = 30) -> str | None:
-    """One line saying the map is behind, or None when it is current. Behind means:
-    last written at least stale_minutes ago, and at least one commit since then."""
+def staleness_line(path: Path, repo: Path, now: datetime, stale_minutes: int = 30,
+                   ignore: tuple[str, ...] = ()) -> str | None:
+    """One line saying the map is behind, or None when it is current. Behind means: last written
+    at least stale_minutes ago, and at least one commit or uncommitted file change since then."""
     written = datetime.fromtimestamp(path.stat().st_mtime)
     age = int((now - written).total_seconds() // 60)
     if age < stale_minutes:
         return None
-    subjects = commits_since(repo, written, exclude=path.parent)
-    if not subjects:
+    subjects = commits_since(repo, written, exclude=path.parent, ignore=ignore)
+    files = changed_since(repo, written, exclude=path.parent, ignore=ignore)
+    work = []
+    if subjects:
+        shown = "; ".join(s if len(s) <= 70 else s[:69] + "…" for s in subjects[:5])
+        more = f" (+{len(subjects) - 5} more)" if len(subjects) > 5 else ""
+        count = "200+" if len(subjects) >= 200 else str(len(subjects))
+        work.append(f"{count} commit{'' if len(subjects) == 1 else 's'} since: {shown}{more}")
+    if files:
+        more = f" (+{len(files) - 5} more)" if len(files) > 5 else ""
+        work.append(f"{len(files)} uncommitted file{'' if len(files) == 1 else 's'} changed since: "
+                    f"{', '.join(files[:5])}{more}")
+    if not work:
         return None
-    shown = "; ".join(s if len(s) <= 70 else s[:69] + "…" for s in subjects[:5])
-    more = f" (+{len(subjects) - 5} more)" if len(subjects) > 5 else ""
-    count = "200+" if len(subjects) >= 200 else str(len(subjects))
     return (f"Session map {path.stem} last written {written.strftime('%H:%M')} ({age} min ago); "
-            f"{count} commit{'' if len(subjects) == 1 else 's'} since: {shown}{more}. "
-            "Bring it up to date.")
+            f"{'. '.join(work)}. Bring it up to date.")
 
 
 def _repo_root(directory: Path) -> Path:
@@ -319,13 +353,13 @@ def _repo_root(directory: Path) -> Path:
 
 
 def check_context(directory: Path, session_id: str | None, repo: Path | None,
-                  now: datetime, stale_minutes: int) -> str | None:
+                  now: datetime, stale_minutes: int, ignore: tuple[str, ...] = ()) -> str | None:
     if not session_id:
         return None
     bound = find_by_session(directory, session_id)
     if bound is None:
         return None
-    return staleness_line(bound, repo or _repo_root(directory), now, stale_minutes)
+    return staleness_line(bound, repo or _repo_root(directory), now, stale_minutes, ignore)
 
 
 # --- Sweep: day close -----------------------------------------------------------
@@ -464,7 +498,7 @@ def run_prefix(directory: Path, lmf: str) -> str:
 
 
 def start_context(directory: Path, session_id: str | None, lmf: str,
-                  now: datetime | None = None) -> str:
+                  now: datetime | None = None, ignore: tuple[str, ...] = ()) -> str:
     """What the start hook tells the assistant."""
     sid = f" --session-id {session_id}" if session_id else ""
     run = run_prefix(directory, lmf)
@@ -475,7 +509,7 @@ def start_context(directory: Path, session_id: str | None, lmf: str,
             line = (f"Session map: continuing {bound.stem} ({bound}). "
                     "Keep it current per the session-map convention.")
             try:
-                behind = staleness_line(bound, _repo_root(directory), now or datetime.now())
+                behind = staleness_line(bound, _repo_root(directory), now or datetime.now(), ignore=ignore)
             except Exception:  # noqa: BLE001 - the start notice must not depend on git
                 behind = None
             return f"{line}\n{behind}" if behind else line
@@ -496,7 +530,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="framework checkout, used in the commands start prints")
     ap.add_argument("--now", help='override the clock, "YYYY-MM-DD HH:MM" (tests)')
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("start", help="start-hook context; reads optional hook JSON on stdin")
+    p_start = sub.add_parser("start", help="start-hook context; reads optional hook JSON on stdin")
     p_new = sub.add_parser("new", help="create the next map for today")
     p_new.add_argument("--assistant", required=True)
     p_new.add_argument("--session-id")
@@ -506,6 +540,9 @@ def main(argv: list[str] | None = None) -> int:
     p_check = sub.add_parser("check", help="per-prompt hook: one line if the bound map is behind the work")
     p_check.add_argument("--repo", type=Path, help="instance repo (default: the one holding --dir)")
     p_check.add_argument("--stale-minutes", type=int, default=30)
+    for p in (p_start, p_check):
+        p.add_argument("--ignore", action="append", default=[], metavar="PATH",
+                       help="path in the repo whose changes aren't session work (repeatable)")
     p_items = sub.add_parser("items", help="list open lines for the closing sweep")
     p_items.add_argument("--vault", type=Path, help="vault root: lines linking an existing note are left out")
     p_sweep = sub.add_parser("sweep", help="send open lines to the inbox and close all open maps")
@@ -519,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "start":
         # Never block a session: any failure becomes a one-line notice and exit 0.
         try:
-            print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf, now))
+            print(start_context(args.dir, _hook_session_id(sys.stdin.read()), args.lmf, now, tuple(args.ignore)))
         except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook
             print(f"Session map: unavailable ({e})")
         return 0
@@ -528,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
         # A per-prompt hook: silent when current, one line when behind, never fails the turn.
         try:
             line = check_context(args.dir, _hook_session_id(sys.stdin.read()), args.repo,
-                                 now, args.stale_minutes)
+                                 now, args.stale_minutes, tuple(args.ignore))
             if line:
                 print(line)
         except Exception as e:  # noqa: BLE001 - deliberate catch-all for a hook

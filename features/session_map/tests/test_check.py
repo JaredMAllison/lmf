@@ -133,3 +133,72 @@ def test_committing_only_the_map_is_not_work(tmp_path):
     commit(tmp_path, "tasks: real work", "2026-01-02T10:30:00")
     rc, out = run(maps, "check", stdin=hook())
     assert "1 commit since: tasks: real work" in out and "session map" not in out
+
+
+# --- Uncommitted work counts too ---------------------------------------------------
+
+def put(root, name, when="2026-01-02 11:00", text="x"):
+    p = root / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+    t = datetime.strptime(when, "%Y-%m-%d %H:%M").timestamp()
+    os.utime(p, (t, t))
+    return p
+
+
+def test_uncommitted_new_and_edited_files_count(tmp_path):
+    maps, _ = setup(tmp_path)
+    put(tmp_path, "notes/a b é.md")
+    rc, out = run(maps, "check", stdin=hook())
+    assert rc == 0 and "1 uncommitted file changed since: notes/a b é.md." in out
+    assert "commit since" not in out
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-q", "-m", "old", when="2026-01-02T09:30:00")
+    assert run(maps, "check", stdin=hook())[1] == ""
+    put(tmp_path, "notes/a b é.md", text="edited")
+    assert "1 uncommitted file changed" in run(maps, "check", stdin=hook())[1]
+
+
+def test_changes_before_the_map_was_written_are_silent(tmp_path):
+    maps, _ = setup(tmp_path)
+    put(tmp_path, "old.md", when="2026-01-02 09:59")
+    assert run(maps, "check", stdin=hook())[1] == ""
+
+
+def test_a_recently_written_map_is_silent_despite_changes(tmp_path):
+    maps, _ = setup(tmp_path, written="2026-01-02 11:45")
+    put(tmp_path, "new.md", when="2026-01-02 11:50")
+    assert run(maps, "check", stdin=hook())[1] == ""
+
+
+def test_other_maps_ignored_paths_and_deletions_are_silent(tmp_path):
+    maps, _ = setup(tmp_path)
+    gone = put(tmp_path, "gone.md")
+    git(tmp_path, "add", "gone.md")
+    git(tmp_path, "commit", "-q", "-m", "gone", when="2026-01-02T09:30:00")
+    gone.unlink()
+    put(tmp_path, "maps/other.txt")
+    put(tmp_path, "Inbox.md")
+    put(tmp_path, "Emails/one.md")
+    args = ("check", "--ignore", "Inbox.md", "--ignore", "Emails")
+    assert run(maps, *args, stdin=hook())[1] == ""
+    assert "2 uncommitted files" in run(maps, "check", stdin=hook())[1]
+
+
+def test_commits_and_files_share_one_line_and_long_lists_are_cut(tmp_path):
+    maps, _ = setup(tmp_path)
+    put(tmp_path, "done.md")
+    git(tmp_path, "add", "done.md")
+    git(tmp_path, "commit", "-q", "-m", "did a thing", when="2026-01-02T11:00:00")
+    for i in range(7):
+        put(tmp_path, f"n{i}.md", when=f"2026-01-02 11:0{i}")
+    out = run(maps, "check", stdin=hook())[1]
+    assert out.count("\n") == 1 and "1 commit since: did a thing. 7 uncommitted files" in out
+    assert "n6.md, n5.md" in out and "(+2 more)" in out
+
+
+def test_start_also_ignores_named_paths(tmp_path):
+    maps, _ = setup(tmp_path)
+    put(tmp_path, "Inbox.md")
+    assert "Bring it up to date" in run(maps, "start", stdin=hook())[1]
+    assert "Bring it up to date" not in run(maps, "start", "--ignore", "Inbox.md", stdin=hook())[1]
